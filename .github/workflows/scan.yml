@@ -4,15 +4,26 @@ on:
   schedule:
     # UTC. 07:00-16:45 UTC = 09:00-18:45 SAST, plus 17:00 UTC = 19:00 SAST. Mon-Fri.
     - cron: "*/15 7-16 * * 1-5"
-    - cron: "0 17 * * 1-5"
-    # backups in case GitHub delays/drops the 17:00 UTC (=19:00 SAST) run: 19:20 and 19:40 SAST
+    # extra evening-wrap backups: 19:20 and 19:40 SAST = 17:20, 17:40 UTC (Mon-Fri)
     - cron: "20,40 17 * * 1-5"
+    # daily check-ins, every day incl. weekends. SAST = UTC+2.
+    # 09:00 SAST morning (+backups 09:10, 09:25) = 07:00, 07:10, 07:25 UTC
+    - cron: "0,10,25 7 * * *"
+    # 15:00 SAST midday (+backups 15:10, 15:25) = 13:00, 13:10, 13:25 UTC
+    - cron: "0,10,25 13 * * *"
+    # 19:00 SAST evening wrap (+backups 19:10, 19:25) = 17:00, 17:10, 17:25 UTC
+    - cron: "0,10,25 17 * * *"
   workflow_dispatch:
     inputs:
       force:
         description: "Run fully even outside session hours"
         type: boolean
         default: true
+      checkin:
+        description: "Send a sample check-in now (ignores the time window; marked as sample)"
+        type: choice
+        options: ["", "morning", "midday", "evening"]
+        default: ""
 
 permissions:
   contents: write   # commit state.json, decisions.md, signals.md
@@ -37,6 +48,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FORCE: ${{ inputs.force }}
+          CHECKIN: ${{ inputs.checkin }}
         run: python scanner.py
       - name: Save state
         run: |

@@ -44,3 +44,16 @@ workflows after 60 days of repo inactivity (state commits normally keep it activ
 GitHub scheduled runs are best-effort and can be late or skipped. Each run checks the 5M bars since the previous run
 (at least 30 min, at most 3 h) for zone touches, and widens the 15M/5M confirmation window to match. Entry is the latest price.
 If price has already left the zone, the alert says it is a late/catch-up setup. If price is already beyond the stop, the setup is skipped.
+
+## Daily check-ins (added 8 Dec 2026)
+Three check-ins every day, weekends included, each sent once per day (dedupe keys `state.json -> days[date].checkin_morning|midday|evening`).
+Each is sent by the first run inside its one-hour window (e.g. 09:00-09:59 SAST), even when there are no signals.
+- **09:00 SAST morning update:** gold and US30 price, nearest fresh demand and supply zones with distance, live setups, today's bias.
+- **15:00 SAST midday update:** same, plus signals triggered since the morning, and a note that New York opens 16:30 SAST.
+- **19:00 SAST evening wrap:** the day's signals with results (TP hit / SL hit / open, judged on 1H bars) and zones to watch tomorrow. Replaces the old 18:45 close summary.
+- **Weekends (Sat/Sun):** short "market closed, no scanning" version with last prices and key zones for the week. No signal scanning on weekends.
+
+Check-in crons (every day): 07:00, 07:10, 07:25 UTC (09:00/09:10/09:25 SAST); 13:00, 13:10, 13:25 UTC (15:00/15:10/15:25 SAST);
+17:00, 17:10, 17:25 UTC (19:00/19:10/19:25 SAST), plus 17:20 and 17:40 UTC Mon-Fri. The 15-minute weekday scan is unchanged.
+Manual test: `workflow_dispatch` with input `checkin=morning|midday|evening` sends a sample (labelled "(sample)").
+Bias is mechanical: last ~1 day of 1H closes vs the 20-period EMA, plus whether price is within 2 ATR of a fresh zone.
