@@ -319,9 +319,9 @@ def write_logs(state, sigs):
         old = [l for l in open(DEC_FILE).read().splitlines() if l.startswith("- ")]
     lines = (old + decisions)[-LOG_MAX_LINES:]
     open(DEC_FILE, "w").write("# Decision log (every scan decision, newest last)\n\n" + "\n".join(lines) + "\n")
+    if not os.path.exists(SIG_FILE):
+        open(SIG_FILE, "w").write("# Signals sent (signals only - no trades are placed)\n\n")
     if sigs:
-        if not os.path.exists(SIG_FILE):
-            open(SIG_FILE, "w").write("# Signals sent (signals only - no trades are placed)\n\n")
         with open(SIG_FILE, "a") as f:
             for s in sigs:
                 f.write(f"## {now_sast()} - {s['sym']} {s['dir'].upper()}\n```\n{fmt(s)}\n```\n\n")

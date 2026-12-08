@@ -40,5 +40,5 @@ jobs:
         run: |
           git config user.name "zone-scanner"
           git config user.email "zone-scanner@users.noreply.github.com"
-          git add state.json decisions.md signals.md 2>/dev/null || true
+          git add -A state.json decisions.md signals.md
           git diff --cached --quiet || (git commit -m "scan $(date -u +%Y-%m-%dT%H:%MZ)" && git pull --rebase -q && git push -q)
