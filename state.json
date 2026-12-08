@@ -2,6 +2,7 @@
  "alerted": {},
  "days": {
   "2026-12-08": {
+   "checkin_midday": true,
    "close_sent": false,
    "open_sent": true,
    "runs": 6,
