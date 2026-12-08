@@ -30,3 +30,8 @@
 - 2026-12-08 17:00 SAST | GOLD | price 3801.90 | ATR1H 17.85 | zones: 3 fresh, 0 tested, 16 broken
 - 2026-12-08 17:00 SAST | US30 | price 50643.00 | ATR1H 85.50 | zones: 2 fresh, 3 tested, 5 broken
 - 2026-12-08 17:00 SAST | ALL | check-in midday sent
+- 2026-12-08 17:30 SAST | GOLD | price 3801.60 | ATR15 11.56 | bias bullish (1H above EMA20, 24h +20, 4H above EMA20) | 15M zones: 0 fresh, 1 tapped earlier, 6 broken | HTF live 3
+- 2026-12-08 17:30 SAST | GOLD | catch-up: previous run 57 min ago, re-checking 5M bars since 16:28 SAST
+- 2026-12-08 17:30 SAST | US30 | price 50567.00 | ATR15 71.79 | bias neutral (1H above EMA20, 24h -219, 4H below EMA20) | 15M zones: 0 fresh, 1 tapped earlier, 8 broken | HTF live 5
+- 2026-12-08 17:30 SAST | US30 | catch-up: previous run 57 min ago, re-checking 5M bars since 16:28 SAST
+- 2026-12-08 17:30 SAST | ALL | check-in morning sent (sample, not counted)
