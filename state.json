@@ -1,4 +1,14 @@
 {
  "alerted": {},
+ "days": {
+  "2026-12-08": {
+   "close_sent": false,
+   "open_sent": true,
+   "runs": 1,
+   "signals": [],
+   "skips": []
+  }
+ },
+ "last_run": "2026-12-08T08:52:48.408525+00:00",
  "online_sent": true
 }
