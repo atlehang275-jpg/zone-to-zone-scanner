@@ -5,6 +5,8 @@ on:
     # UTC. 07:00-16:45 UTC = 09:00-18:45 SAST, plus 17:00 UTC = 19:00 SAST. Mon-Fri.
     - cron: "*/15 7-16 * * 1-5"
     - cron: "0 17 * * 1-5"
+    # backups in case GitHub delays/drops the 17:00 UTC (=19:00 SAST) run: 19:20 and 19:40 SAST
+    - cron: "20,40 17 * * 1-5"
   workflow_dispatch:
     inputs:
       force:

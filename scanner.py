@@ -18,6 +18,9 @@ TOUCH_WINDOW_H = 3       # zone stays "fresh" if first touch happened within thi
 ZONE_MAX_AGE_D = {"1H": 20, "4H": 45}
 BOS_LOOKBACK = 6         # bars used for swing high/low for break of structure
 SESSION = (9, 19)        # SAST hours, Mon-Fri
+CATCHUP_MIN_MIN = 30     # always check at least the last 30 min of 5M bars for zone touches
+CATCHUP_MAX_MIN = 180    # never look back more than 3 h (matches freshness window)
+CLOSE_SUMMARY_FROM = (18, 45)  # SAST: first run at/after this sends the session-close summary
 LOG_MAX_LINES = 1500
 
 SAST = timezone(timedelta(hours=2))
@@ -167,7 +170,7 @@ def bos(df, i, direction, zone):
     return df.Close.iloc[i] > win.High.max() if direction == "long" else df.Close.iloc[i] < win.Low.min()
 
 
-def confirm(m15, m5, zone, direction, n15=2, n5=6):
+def confirm(m15, m5, zone, direction, n15=3, n5=12):
     """Returns (type_string, detail) or (None, reason)."""
     c15 = None
     for k in range(1, n15 + 1):
@@ -208,12 +211,13 @@ def scan(name, ticker, state):
     m5 = fetch(ticker, "5m", "5d")
     if h1 is None or m15 is None or m5 is None:
         decide(name, "SKIP data unavailable from Yahoo Finance (will retry next run)")
-        return sigs, False
+        return sigs, False, None
     h1, m15, m5 = completed(h1, 60), completed(m15, 15), completed(m5, 5)
     last = m5.index[-1]
-    if NOW - last > timedelta(minutes=45):
+    if NOW - last > timedelta(minutes=90):
         decide(name, f"SKIP market looks closed/stale (last 5M bar {last.astimezone(SAST):%a %H:%M} SAST)")
-        return sigs, True
+        return sigs, True, {"price": float(m5.Close.iloc[-1]), "fresh": None, "stale": True,
+                                    "last": f"{last.astimezone(SAST):%a %H:%M} SAST"}
     h4 = resample_4h(h1)
     # a 4H bar is only complete if its end <= now
     h4 = h4[h4.index + timedelta(hours=4) <= NOW]
@@ -223,19 +227,32 @@ def scan(name, ticker, state):
     live = [z for z in zones if not z["broken"]]
     decide(name, f"price {price:.2f} | ATR1H {a1:.2f} | zones: {sum(1 for z in live if z['fresh'])} fresh, "
                  f"{sum(1 for z in live if not z['fresh'])} tested, {len(zones) - len(live)} broken")
+    # catch-up window: bars completed since the previous run (min CATCHUP_MIN_MIN, max CATCHUP_MAX_MIN)
+    prev = state.get("last_run")
+    gap_min = (NOW - datetime.fromisoformat(prev)).total_seconds() / 60 if prev else CATCHUP_MIN_MIN
+    look_min = min(max(gap_min + 5, CATCHUP_MIN_MIN), CATCHUP_MAX_MIN)
+    win_start = NOW - timedelta(minutes=look_min)
+    recent5 = m5[m5.index + timedelta(minutes=5) > win_start]
+    if prev and gap_min > CATCHUP_MIN_MIN:
+        decide(name, f"catch-up: previous run {gap_min:.0f} min ago, checking 5M bars since {win_start.astimezone(SAST):%H:%M} SAST")
     cands = []
     for z in live:
-        if not (z["lo"] - 0.05 * a1 <= price <= z["hi"] + 0.05 * a1):
+        in_now = z["lo"] - 0.05 * a1 <= price <= z["hi"] + 0.05 * a1
+        touched_recent = recent5[(recent5.Low <= z["hi"] + 0.05 * a1) & (recent5.High >= z["lo"] - 0.05 * a1)]
+        if not in_now and not len(touched_recent):
             continue
         zl = f"{z['tf']} {z['type']} {z['lo']:.2f}-{z['hi']:.2f}"
+        where = "price in" if in_now else "price touched (earlier in catch-up window)"
         if not z["fresh"]:
-            decide(name, f"SKIP price in {zl} but zone already tested earlier (not fresh)")
+            decide(name, f"SKIP {where} {zl} but zone already tested earlier (not fresh)")
             continue
-        if z["id"] in state["alerted"] or f"{name}|{z['id']}" in state["alerted"]:
+        if f"{name}|{z['id']}" in state["alerted"]:
             decide(name, f"SKIP {zl} already alerted (dedupe)")
             continue
         direction = "long" if z["type"] == "demand" else "short"
-        ctype, why = confirm(m15, m5, z, direction)
+        n15 = max(3, int(look_min // 15) + 1)
+        n5 = max(12, int(look_min // 5) + 1)
+        ctype, why = confirm(m15, m5, z, direction, n15, n5)
         if not ctype:
             decide(name, f"WAIT {zl}: {why}")
             continue
@@ -252,12 +269,15 @@ def scan(name, ticker, state):
         if tp is None:
             decide(name, f"SKIP {zl} confirmed ({ctype}) but no opposing zone for target")
             continue
+        if (direction == "long" and price <= sl) or (direction == "short" and price >= sl):
+            decide(name, f"SKIP {zl} confirmed ({ctype}) but price {price:.2f} is already beyond the stop {sl:.2f}")
+            continue
         rr = abs(tp - entry) / risk if risk > 0 else 0
         if rr < MIN_RR:
             decide(name, f"SKIP {zl} confirmed ({ctype}) but RR {rr:.2f} < {MIN_RR}")
             continue
         cands.append({"sym": name, "zone": z, "dir": direction, "entry": entry, "sl": sl, "tp": tp,
-                      "rr": rr, "conf": ctype, "zl": zl})
+                      "rr": rr, "conf": ctype, "zl": zl, "late": not in_now})
     if cands:
         cands.sort(key=lambda s: (s["zone"]["tf"] == "4H", s["rr"]), reverse=True)
         best = cands[0]
@@ -266,7 +286,8 @@ def scan(name, ticker, state):
         sigs.append(best)
         for c in cands[1:]:
             decide(name, f"SKIP {c['zl']} also valid but a better-ranked signal was sent this run")
-    return sigs, True
+    fresh_n = sum(1 for z in live if z["fresh"])
+    return sigs, True, {"price": price, "fresh": fresh_n, "stale": False}
 
 
 # ---------------- telegram ----------------
@@ -296,6 +317,7 @@ def fmt(s):
             f"Confirmation: {s['conf']}\n"
             f"Entry ~ {s['entry']:.2f}\nStop: {s['sl']:.2f}\nTarget: {s['tp']:.2f} (next opposing zone)\n"
             f"RR: 1:{s['rr']:.1f}\nTime: {now_sast()}\n"
+            + ("Note: price has already moved away from the zone since this setup formed (late/catch-up run) - check before acting.\n" if s.get("late") else "") +
             f"Note: futures price (GC=F / YM=F) is offset from broker spot - adjust levels on your chart.\n"
             f"{DISCLAIMER}")
 
@@ -327,35 +349,96 @@ def write_logs(state, sigs):
                 f.write(f"## {now_sast()} - {s['sym']} {s['dir'].upper()}\n```\n{fmt(s)}\n```\n\n")
 
 
+def day_state(state, d):
+    days = state.setdefault("days", {})
+    for k in [k for k in days if k < (d - timedelta(days=30)).isoformat()]:
+        del days[k]
+    return days.setdefault(d.isoformat(), {"runs": 0, "signals": [], "skips": [], "open_sent": False, "close_sent": False})
+
+
+def fmt_snapshot(snaps):
+    lines = []
+    for name in SYMBOLS:
+        sn = snaps.get(name)
+        if not sn:
+            lines.append(f"{name}: data unavailable")
+        else:
+            if sn.get("stale"):
+                lines.append(f"{name}: no current price (Yahoo data stale, last bar {sn['last']})")
+            else:
+                lines.append(f"{name}: {sn['price']:.2f} | fresh zones: {sn['fresh']}")
+    return "\n".join(lines)
+
+
 def main():
     sast = NOW.astimezone(SAST)
-    in_session = sast.weekday() < 5 and SESSION[0] <= sast.hour < SESSION[1] or (sast.weekday() < 5 and sast.hour == SESSION[1] and sast.minute == 0)
+    weekday = sast.weekday() < 5
+    mins = sast.hour * 60 + sast.minute
+    in_session = weekday and SESSION[0] * 60 <= mins <= SESSION[1] * 60
+    # close-summary grace: scheduled runs up to 2 h after 19:00 still send the summary
+    close_grace = weekday and SESSION[1] * 60 < mins <= (SESSION[1] + 2) * 60
     manual = EVENT == "workflow_dispatch"
     state = load_state()
-    if not in_session and not (FORCE or manual):
+    day = day_state(state, sast.date())
+    if not in_session and not (FORCE or manual) and not (close_grace and not day["close_sent"]):
         print("outside session, skipping (no log entry to keep history small)")
         return 0
     if not in_session:
-        decide("ALL", "outside session hours - running anyway (manual/force run)")
-    all_sigs, any_ok = [], False
+        decide("ALL", "outside session hours - running anyway (manual/force run or close-summary grace)")
+    day["runs"] += 1
+    all_sigs, any_ok, snaps = [], False, {}
     for name, tk in SYMBOLS.items():
         try:
-            s, ok = scan(name, tk, state)
+            s, ok, snap = scan(name, tk, state)
         except Exception as e:
             decide(name, f"ERROR {type(e).__name__}: {str(e)[:120]}")
-            s, ok = [], False
+            s, ok, snap = [], False, None
         any_ok |= ok
         all_sigs += s
+        snaps[name] = snap
     sent = []
+    if not in_session and all_sigs:
+        for s in all_sigs:
+            decide(s["sym"], f"SKIP {s['zl']} signal found after session close - not sent")
+        all_sigs = []
     for s in all_sigs:
         if telegram(fmt(s)):
             state["alerted"][f"{s['sym']}|{s['zone']['id']}"] = NOW.isoformat()
             sent.append(s)
+            day["signals"].append(f"{s['sym']} {s['dir'].upper()} entry {s['entry']:.2f} SL {s['sl']:.2f} "
+                                  f"TP {s['tp']:.2f} RR 1:{s['rr']:.1f}")
         else:
             decide(s["sym"], "Telegram send failed - will retry next run (not marked alerted)")
+    for l in decisions:
+        parts = [p.strip() for p in l.split("|", 2)]
+        if len(parts) == 3 and (parts[2].startswith("SKIP") or parts[2].startswith("WAIT")) and "dedupe" not in parts[2]:
+            item = f"{parts[1]}: {parts[2]}"
+            if item not in day["skips"]:
+                day["skips"].append(item)
+    day["skips"] = day["skips"][-40:]
+
+    # session-open message: first run at/after 09:00 SAST on a weekday
+    if weekday and mins >= SESSION[0] * 60 and not day["open_sent"] and mins < SESSION[1] * 60:
+        msg = (f"=== London session open ({sast:%a %d %b}, {sast:%H:%M} SAST) ===\n" + fmt_snapshot(snaps)
+               + f"\n{DISCLAIMER}")
+        if telegram(msg):
+            day["open_sent"] = True
+    # session-close summary: first run at/after 18:45 SAST on a weekday
+    if weekday and mins >= CLOSE_SUMMARY_FROM[0] * 60 + CLOSE_SUMMARY_FROM[1] and not day["close_sent"]:
+        sig_lines = "\n".join("- " + x for x in day["signals"]) or "- none"
+        interesting = [x for x in day["skips"] if "stale" not in x]
+        notable = [x for x in interesting if "confirmed" in x or "WAIT" in x] or interesting
+        skip_lines = "\n".join("- " + x for x in notable[-6:]) or "- none"
+        msg = (f"=== Session close summary ({sast:%a %d %b}) ===\n"
+               f"Runs today: {day['runs']}\nSignals sent: {len(day['signals'])}\n{sig_lines}\n"
+               f"Notable skips:\n{skip_lines}\n" + fmt_snapshot(snaps) + f"\n{DISCLAIMER}")
+        if telegram(msg):
+            day["close_sent"] = True
+
     if any_ok and not state["online_sent"]:
         if telegram("Zone-to-zone scanner online (GOLD + US30, signals only, 09:00-19:00 SAST Mon-Fri)."):
             state["online_sent"] = True
+    state["last_run"] = NOW.isoformat()
     write_logs(state, sent)
     return 0
 

@@ -33,3 +33,14 @@ Lower `IMPULSE_ATR` / `MIN_RR` for more signals, raise for fewer, higher-quality
 Yahoo data can be delayed or occasionally unavailable (run logs a skip and retries next run). Zone detection is mechanical and
 will not match every zone you would draw by hand. Public repo: signals and decisions are visible to anyone. GitHub pauses scheduled
 workflows after 60 days of repo inactivity (state commits normally keep it active; re-enable in the Actions tab if needed).
+
+## Session messages (added 8 Dec 2026)
+- **Session open:** the first run at/after 09:00 SAST on a weekday sends gold and US30 prices plus the number of fresh zones.
+- **Session close:** the first run at/after 18:45 SAST sends a summary: runs that day, signals sent, notable skips.
+- Both are deduped per SAST date with `state.json -> days[date].open_sent / close_sent`.
+- Extra crons at 17:20 and 17:40 UTC (19:20 / 19:40 SAST) are backups for a delayed or dropped 19:00 close run. Once the summary is sent, later runs outside session exit immediately.
+
+## Catch-up for delayed runs
+GitHub scheduled runs are best-effort and can be late or skipped. Each run checks the 5M bars since the previous run
+(at least 30 min, at most 3 h) for zone touches, and widens the 15M/5M confirmation window to match. Entry is the latest price.
+If price has already left the zone, the alert says it is a late/catch-up setup. If price is already beyond the stop, the setup is skipped.
