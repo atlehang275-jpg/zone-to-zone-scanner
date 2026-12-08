@@ -19,3 +19,7 @@
 - 2026-12-08 13:57 SAST | GOLD | catch-up: previous run 63 min ago, checking 5M bars since 12:49 SAST
 - 2026-12-08 13:57 SAST | US30 | price 50554.00 | ATR1H 83.21 | zones: 2 fresh, 2 tested, 5 broken
 - 2026-12-08 13:57 SAST | US30 | catch-up: previous run 63 min ago, checking 5M bars since 12:49 SAST
+- 2026-12-08 15:12 SAST | GOLD | price 3798.50 | ATR1H 17.04 | zones: 3 fresh, 0 tested, 16 broken
+- 2026-12-08 15:12 SAST | GOLD | catch-up: previous run 76 min ago, checking 5M bars since 13:52 SAST
+- 2026-12-08 15:12 SAST | US30 | price 50560.00 | ATR1H 81.86 | zones: 2 fresh, 3 tested, 5 broken
+- 2026-12-08 15:12 SAST | US30 | catch-up: previous run 76 min ago, checking 5M bars since 13:52 SAST
