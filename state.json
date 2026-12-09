@@ -14,9 +14,11 @@
    ]
   },
   "2026-12-09": {
-   "close_sent": false,
+   "checkin_evening": true,
+   "close_sent": true,
    "open_sent": false,
    "runs": 6,
+   "signal_results": [],
    "signals": [],
    "skips": []
   }
