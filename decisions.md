@@ -57,3 +57,7 @@
 - 2026-12-09 12:58 SAST | GOLD | catch-up: previous run 118 min ago, re-checking 5M bars since 10:55 SAST
 - 2026-12-09 12:58 SAST | US30 | price 50573.00 | ATR15 38.29 | bias bearish (1H below EMA20, 24h -34, 4H below EMA20) | 15M zones: 1 fresh, 1 tapped earlier, 7 broken | HTF live 5
 - 2026-12-09 12:58 SAST | US30 | catch-up: previous run 118 min ago, re-checking 5M bars since 10:55 SAST
+- 2026-12-09 14:36 SAST | GOLD | price 3794.80 | ATR15 6.50 | bias neutral (1H above EMA20, 24h -11, 4H above EMA20) | 15M zones: 1 fresh, 1 tapped earlier, 6 broken | HTF live 3
+- 2026-12-09 14:36 SAST | GOLD | catch-up: previous run 98 min ago, re-checking 5M bars since 12:53 SAST
+- 2026-12-09 14:36 SAST | US30 | price 50560.00 | ATR15 38.07 | bias neutral (1H below EMA20, 24h +68, 4H below EMA20) | 15M zones: 1 fresh, 1 tapped earlier, 7 broken | HTF live 5
+- 2026-12-09 14:36 SAST | US30 | catch-up: previous run 98 min ago, re-checking 5M bars since 12:53 SAST
