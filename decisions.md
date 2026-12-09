@@ -49,3 +49,7 @@
 - 2026-12-08 19:50 SAST | US30 | catch-up: previous run 62 min ago, re-checking 5M bars since 18:43 SAST
 - 2026-12-08 19:50 SAST | US30 | SKIP 15M supply 50485.00-50589.00 5M pin bar @ 19:05: RR 0.45 < 2.0
 - 2026-12-08 19:50 SAST | ALL | check-in evening sent
+- 2026-12-09 11:00 SAST | GOLD | price 3797.50 | ATR15 8.62 | bias neutral (1H above EMA20, 24h -9, 4H above EMA20) | 15M zones: 1 fresh, 1 tapped earlier, 6 broken | HTF live 3
+- 2026-12-09 11:00 SAST | GOLD | catch-up: previous run 972 min ago, re-checking 5M bars since 08:00 SAST
+- 2026-12-09 11:00 SAST | US30 | price 50585.00 | ATR15 40.07 | bias neutral (1H below EMA20, 24h +43, 4H below EMA20) | 15M zones: 1 fresh, 1 tapped earlier, 7 broken | HTF live 5
+- 2026-12-09 11:00 SAST | US30 | catch-up: previous run 972 min ago, re-checking 5M bars since 08:00 SAST
