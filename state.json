@@ -16,11 +16,11 @@
   "2026-12-09": {
    "close_sent": false,
    "open_sent": false,
-   "runs": 1,
+   "runs": 2,
    "signals": [],
    "skips": []
   }
  },
- "last_run": "2026-12-09T09:00:33.366652+00:00",
+ "last_run": "2026-12-09T10:58:14.972737+00:00",
  "online_sent": true
 }
