@@ -1,21 +1,28 @@
 # Zone-to-zone scanner (GOLD + US30)
 
-**Signals only. This code never trades, never touches a broker, and uses no broker keys.**
+**Alerts only. This code never trades, never touches a broker, and uses no broker keys.**
 Not financial advice - always confirm on your own chart.
 
-## Rules (reworked 8 Dec 2026: entries on 15M/5M, bias from 1H/4H)
-- **Instruments:** GOLD (`GC=F`) and US30 (`YM=F`) only, via free `yfinance` (no key). These are *futures* prices, offset from broker spot (CFD) prices.
-- **Entry zones (15M):** the base candle(s) (up to 3 small-body candles, body <= 0.6 ATR15) right before a 15M impulse candle with body > 1.5 x ATR15(14).
-  Zone = high-low of the base. Demand if the impulse is up, supply if down. Zones are up to 8 days old and must be **fresh**: never tapped, or first tapped within the last 2 hours (widened by the catch-up window).
-  A zone that price closes through (5M close) is dropped.
-- **5M refinement:** if a 5M base+impulse zone of the same type sits inside the 15M zone (formed around the 15M impulse), it is used to tighten the stop. Otherwise the full 15M zone is used.
-- **Trigger:** price taps the 15M zone, then a completed **5M confirmation** inside the zone: engulfing, pin bar (wick >= 2x body), or a 5M break of structure away from the zone.
-- **Entry** = the close of the 5M confirmation candle. **Stop** = beyond the refined zone (or the 15M zone) + 0.3 x ATR15, never tighter than 0.6 ATR15 and skipped if wider than 3 ATR15.
-- **TP1** = the next opposing 15M zone. If there is none, the nearest 15M swing high/low. **TP2** = the next opposing 1H/4H zone beyond TP1, shown as an extension. **RR is measured to TP1.**
-- **Bias (1H/4H only):** score from 1H price vs EMA20, 24h change, 4H price vs EMA20, and whether price is at/near a fresh 1H/4H zone (demand +1, supply -1). Score >= 2 bullish, <= -2 bearish, otherwise neutral. Shown on every signal.
-- **Bias policy:** with-bias or neutral signals need RR >= 2. **Counter-bias** setups still go out, marked "⚠️ counter-bias, lower confidence", only when RR >= 3. Anything lower is skipped and logged.
-- **HTF confluence:** tag when the 15M zone overlaps a same-type 1H/4H zone.
-- **Dedupe:** one alert per 15M zone (`state.json`, committed back by the workflow). Every decision, including skips and waits with reasons, goes to `decisions.md`; sent signals go to `signals.md`.
+## Rules (prop-challenge mode, 10 Dec 2026: limit orders at the zone edge, 1:5 minimum)
+Alerts only. Never trades, no broker keys. Config constants sit at the top of `scanner.py`.
+- **Instruments:** GOLD (`GC=F`) and US30 (`YM=F`) via free `yfinance`. These are *futures* prices, offset from the CFD chart (GC=F is usually $20-25 above XAUUSD).
+- **Zones (15M, refined on 5M):** base candle(s) before a 15M impulse (> 1.5 ATR15). Only **untouched** zones formed in the last 16 h qualify. A 5M base inside the 15M zone, if there is one, becomes the refined zone.
+- **Entry = exact LIMIT at the zone's near edge** (refined 5M zone if any, else the 15M zone): top edge for demand, bottom edge for supply. No confirmation candle is needed.
+- **Stop** = just beyond the far edge + `STOP_BUFFER_ATR` (0.15 ATR15; allowed range 0.10-0.20). Sanity floor `MIN_STOP`: $1.00 on gold, 8 pts on US30 (spread + slippage); the alert says when the floor was applied. Stops wider than 3 ATR15 are skipped. (The old 0.6 ATR minimum is gone.)
+- **TP1** = the nearest *structural* level at >= `MIN_R_TP1` (5R): an opposing 1H/4H zone (near edge) or a swing high/low (1H pivots over 10 days, 15M pivots over 3 days). If the structure does not offer 5R the setup is skipped and the reason is logged. **Counter-bias** setups need >= 8R to TP1 and carry "⚠️ counter-bias, lower confidence".
+- **TP2** aims for 10R: the 10R price, or the next structural level if that comes before 10R (then the actual R is shown). If TP1 is already 10R+, TP2 is n/a.
+- **Bias (1H/4H only)** as before: EMA20 on 1H and 4H, 24h move, nearness to a fresh 1H/4H zone. HTF confluence is tagged when the 15M zone overlaps a same-type 1H/4H zone.
+- **Lot size for $25 risk:** gold = 25 / (stop $ x 100); US30 = 25 / stop points (assumes $1 per point per 1.0 lot). Rounded down to 0.01, minimum 0.01 (the alert says if the minimum lot risks more than $25).
+- **Offset:** every SET LIMIT shows the futures-minus-spot offset and the levels shifted for his chart when a free source allows it. Gold: GC=F daily close minus a free daily XAU/USD snapshot (approximate, updates once a day; falls back to a typical $22). US30: YM=F minus the ^DJI cash index, only while both are live. No paid API.
+
+### Alert lifecycle (deduped in `state.json`)
+1. **SET LIMIT** when a qualifying zone forms (place the pending order now). Valid for 10 h or until 19:00 SAST, whichever is first. No new orders after 18:15 SAST.
+2. **TRIGGERED** when a 5M bar taps the entry (the limit should be filled).
+3. **INVALIDATED (cancel order)** if price reaches TP1 without tapping the entry, or a 5M candle gaps through and closes beyond the zone.
+4. **EXPIRED (cancel order)** at the expiry time.
+5. Stop / TP1 results are tracked silently (decisions log, evening wrap).
+- **Challenge guards:** at most `MAX_TRIGGERS_PER_DAY` = 2 TRIGGERED alerts per SAST day, combined across gold and US30. After that, new SET LIMIT alerts are info only ("daily trade cap reached"), other pending limits get a cancel notice, and later taps are sent as "TAPPED - daily cap reached, do not take". At $25 risk, two losing trades cost $50 against his $150 daily / $500 total limits.
+- Every skip, trigger, invalidation and result is logged with its reason in `decisions.md`. A Telegram send that fails is kept in an outbox and retried (dropped after 3 h).
 
 ## Cadence
 GitHub Actions, every 15 min, Mon-Fri, 09:00-19:00 SAST (cron is UTC: `*/15 7-16` + `0 17`). The repo is public, so Actions minutes are free.
@@ -42,9 +49,8 @@ workflows after 60 days of repo inactivity (state commits normally keep it activ
 - Extra crons at 17:20 and 17:40 UTC (19:20 / 19:40 SAST) are backups for a delayed or dropped 19:00 close run. Once the summary is sent, later runs outside session exit immediately.
 
 ## Catch-up for delayed runs
-GitHub scheduled runs are best-effort and can be late or skipped. Each run checks the 5M bars since the previous run
-(at least 30 min, at most 3 h) for zone touches, and widens the 15M/5M confirmation window to match. Entry is the latest price.
-If price has already left the zone, the alert says it is a late/catch-up setup. If price is already beyond the stop, the setup is skipped.
+GitHub scheduled runs are best-effort and can be late or skipped. Every pending/triggered order remembers the last 5M bar it checked (`checked`), and each run re-checks all 5M bars since then,
+so a late run still detects taps, invalidations, stops and TP1 hits with their real bar times (TRIGGERED shows the tap time).
 
 ## Daily check-ins (added 8 Dec 2026)
 Three check-ins every day, weekends included, each sent once per day (dedupe keys `state.json -> days[date].checkin_morning|midday|evening`).
@@ -59,13 +65,16 @@ Check-in crons (every day): 07:00, 07:10, 07:25 UTC (09:00/09:10/09:25 SAST); 13
 Manual test: `workflow_dispatch` with input `checkin=morning|midday|evening` sends a sample (labelled "(sample)").
 Bias is mechanical: last ~1 day of 1H closes vs the 20-period EMA, plus whether price is within 2 ATR of a fresh zone.
 
-## Check-ins now show (reworked 8 Dec 2026)
-Each check-in shows, per pair: price, 1H/4H bias with its reasons, the nearest fresh 1H/4H demand and supply (plus a nearer tested HTF zone if there is one),
-and the nearest fresh 15M demand/supply entry zones. Morning and midday also list setups waiting for 5M confirmation. Sample check-ins (`checkin` input) never count as the day's real check-in.
+## Check-ins
+Each check-in shows, per pair: price, 1H/4H bias, the nearest fresh HTF demand/supply (plus a nearer tested one), nearest 15M zones, and the pending limit orders. Samples never count as the day's real check-in.
+
+## Tests and sample alerts
+`python -m unittest discover -s tests -v` covers lot sizing, entry/stop/TP/RR rules, the invalidation rules, dedupe and the daily cap.
+Manual run with `checkin=alerts` sends a SAMPLE SET LIMIT and TRIGGERED alert per pair (synthetic, never stored).
 
 ## Data limits
-yfinance 5M history is about 60 days (the scanner pulls 10 days) and 15M is fine (15 days). 1H pulls 60 days. A GitHub run still takes ~25-40 s, so Actions minutes are unchanged (the repo is public anyway).
-Backtests (see below) are rough: they assume the signal is entered at the 5M confirmation close.
+yfinance 5M history is about 60 days (the scanner pulls 10 days) and 15M is fine (15 days). 1H pulls 60 days. GitHub schedule runs on this repo have often been late or skipped, so a SET LIMIT can arrive well after the zone formed: check the alert's "Price now" line and the zone age before placing an order.
 
-## Backtest note (14 days to 8 Dec 2026, weekdays 09:00-19:00 SAST, 15-min steps)
-Old logic (1H/4H zones, 15M/5M confirmation): 4 signals (GOLD 3, US30 1). New logic: 3 signals (US30 3, GOLD 0), none reached TP1 before the stop. Small sample, so treat as a smoke test, not evidence.
+## Backtest (14 days to 10 Dec 2026, about 10 trading days, weekdays 09:00-19:00 SAST, 15-min steps)
+18 SET LIMIT setups (US30 12, GOLD 6). 11 triggered: 1 TP1 win, 9 stops, 1 open; 4 invalidated, 1 expired, 1 tapped after the daily cap (1 info-only SET LIMIT).
+Average -0.33R, total -3.3R, worst day -$50 at $25 risk. Tiny sample: this is a smoke test, not evidence of an edge. A 5R target needs only about a 17% win rate to break even; this sample won 1 in 10.

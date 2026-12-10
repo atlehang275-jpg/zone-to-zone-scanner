@@ -20,9 +20,9 @@ on:
         type: boolean
         default: true
       checkin:
-        description: "Send a sample check-in now (ignores the time window; marked as sample)"
+        description: "Send a sample now: a check-in, or alerts = sample SET LIMIT + TRIGGERED alerts (never real orders)"
         type: choice
-        options: ["", "morning", "midday", "evening"]
+        options: ["", "morning", "midday", "evening", "alerts"]
         default: ""
 
 permissions:

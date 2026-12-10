@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Zone-to-zone signal scanner for GOLD (GC=F) and US30 (YM=F). SIGNALS ONLY - never trades, no broker keys.
+"""Zone-to-zone limit-order alert scanner for GOLD (GC=F) and US30 (YM=F). ALERTS ONLY - never trades, no broker keys.
 
-Entries are analysed on 15M (zones) and 5M (refinement + confirmation). 1H/4H are used for bias and confluence only.
+Zones are found on 15M and refined on 5M. Every qualifying zone becomes a pending LIMIT order at the zone's near edge
+(SET LIMIT -> TRIGGERED / INVALIDATED / EXPIRED). 1H/4H are used for bias, confluence and structural targets only.
+Prop-challenge mode: reward:risk >= 1:5 (aim 1:10), max 2 TRIGGERED alerts a day, lot size for a fixed $ risk.
 """
-import json, os, sys, time, urllib.request, urllib.error
+import json, math, os, sys, time, urllib.request, urllib.error
 from datetime import datetime, timedelta, timezone
 import pandas as pd
 import yfinance as yf
@@ -14,16 +16,30 @@ IMPULSE_ATR = 1.5        # impulse candle body must exceed this x ATR(14) of the
 BASE_BODY_ATR = 0.6      # base candle body must be <= this x ATR
 BASE_MAX = 3             # max base candles before the impulse
 ZONE_MAX_ATR = 1.5       # skip zones wider than this x ATR
-STOP_BUFFER_ATR = 0.3    # stop buffer beyond the (refined) zone, x ATR(15M)
-MIN_RISK_ATR = 0.6       # stops tighter than this x ATR(15M) are widened to it
+STOP_BUFFER_ATR = 0.15   # stop buffer beyond the far edge, x ATR(15M). Allowed range 0.10-0.20
+MIN_STOP = {"GOLD": 1.0, "US30": 8.0}   # sanity floor on stop distance ($ on gold, points on US30): spread + slippage
 MAX_RISK_ATR = 3.0       # stops wider than this x ATR(15M) are skipped
-MIN_RR = 2.0             # with-bias / neutral
-MIN_RR_COUNTER = 3.0     # counter-bias setups need this much
-PIN_WICK_BODY = 2.0      # pin bar: rejection wick >= this x body
+MIN_R_TP1 = 5.0          # TP1 must be at least this many R away AND at a structural level
+MIN_R_TP1_COUNTER = 8.0  # counter-bias setups need this many R to TP1
+TARGET_R_TP2 = 10.0      # TP2 aims for this many R
 TOUCH_WINDOW_H = 3       # 1H/4H zone stays "fresh" if first touched within this many hours
-TAP_WINDOW_MIN = 120     # a 15M zone is still tradable if first tapped within this many minutes (widened by catch-up)
+TAP_WINDOW_MIN = 120     # (15M zone classification window, used for the check-in "fresh" lists)
 ZONE_MAX_AGE_D = {"1H": 20, "4H": 45, "15M": 8, "5M": 8}
-BOS_LOOKBACK = 6         # bars used for swing high/low for break of structure
+ZONE_MAX_AGE_FOR_ORDER_H = 16   # only zones formed within this many hours get a SET LIMIT
+ORDER_MAX_AGE_H = 10     # a pending limit expires this long after SET LIMIT (or at session end, whichever is first)
+NO_NEW_ORDERS_AFTER = (18, 15)  # SAST: no new SET LIMIT after this (we stop monitoring at 19:00)
+MAX_ENTRY_DISTANCE_ATR = 10.0   # skip zones whose entry is further than this x ATR(15M) from price
+PIVOT_1H_N, PIVOT_15M_N = 2, 3  # bars each side for swing highs/lows
+PIVOT_1H_DAYS, PIVOT_15M_DAYS = 10, 3
+# prop challenge guards
+RISK_USD = 25.0          # risk per trade for lot sizing
+MIN_LOT = 0.01
+GOLD_USD_PER_POINT_PER_LOT = 100.0   # gold: 1.00 price move x 1 lot = $100
+US30_USD_PER_POINT_PER_LOT = 1.0     # assumption: $1 per index point per 1.0 lot
+MAX_TRIGGERS_PER_DAY = 2             # combined across GOLD + US30, SAST day
+DAILY_LOSS_LIMIT_USD, TOTAL_LOSS_LIMIT_USD = 150, 500   # his challenge limits (info only; 2 x $25 max/day is well inside)
+GOLD_OFFSET_TYPICAL = 22.0           # fallback: GC=F is typically ~$20-25 above spot XAUUSD
+OUTBOX_MAX_AGE_MIN = 180             # an alert that could not be delivered is dropped after this long
 SESSION = (9, 19)        # SAST hours, Mon-Fri
 CATCHUP_MIN_MIN = 30     # always check at least the last 30 min of 5M bars
 CATCHUP_MAX_MIN = 180    # never look back more than 3 h
@@ -33,7 +49,7 @@ SAST = timezone(timedelta(hours=2))
 UTC = timezone.utc
 FORCE = os.getenv("FORCE", "").lower() in ("1", "true", "yes")
 EVENT = os.getenv("GITHUB_EVENT_NAME", "")
-DISCLAIMER = "Signal only, not financial advice. Confirm on your chart before acting."
+DISCLAIMER = "Alert only, not financial advice. Confirm on your chart before acting."
 DEC_FILE, SIG_FILE, STATE_FILE = "decisions.md", "signals.md", "state.json"
 NOW = datetime.now(UTC)
 decisions = []
@@ -193,57 +209,8 @@ def htf_bias(h1, h4, price, a1, htf_live):
     return {"label": label, "score": score, "why": ", ".join(why)}
 
 
-# ---------------- 5M confirmation ----------------
-def candle_signals(df, i, direction):
-    o, h, l, c = (df[k].iloc[i] for k in ("Open", "High", "Low", "Close"))
-    po, pc = df.Open.iloc[i - 1], df.Close.iloc[i - 1]
-    body, rng = abs(c - o), h - l
-    found = []
-    if rng <= 0:
-        return found
-    if direction == "long":
-        if pc < po and c > o and c >= po and o <= pc:
-            found.append("engulfing")
-        lw = min(o, c) - l
-        if lw >= PIN_WICK_BODY * max(body, rng * 0.02) and lw >= 0.5 * rng and c >= l + 0.6 * rng:
-            found.append("pin bar")
-    else:
-        if pc > po and c < o and c <= po and o >= pc:
-            found.append("engulfing")
-        uw = h - max(o, c)
-        if uw >= PIN_WICK_BODY * max(body, rng * 0.02) and uw >= 0.5 * rng and c <= h - 0.6 * rng:
-            found.append("pin bar")
-    return found
 
-
-def bos(df, i, direction, zone):
-    """close breaks the recent swing extreme away from the zone, after the zone was touched."""
-    if i < BOS_LOOKBACK + 1:
-        return False
-    win = df.iloc[i - BOS_LOOKBACK:i]
-    touched = ((win.Low <= zone["hi"]) & (win.High >= zone["lo"])).any() or \
-              (df.Low.iloc[i] <= zone["hi"] and df.High.iloc[i] >= zone["lo"])
-    if not touched:
-        return False
-    return df.Close.iloc[i] > win.High.max() if direction == "long" else df.Close.iloc[i] < win.Low.min()
-
-
-def find_trigger(m5, z, direction, since):
-    """Earliest completed 5M bar at/after `since` that confirms (engulfing / pin bar inside the zone, or BOS away from it)."""
-    for i in range(max(BOS_LOOKBACK + 2, 1), len(m5)):
-        t = m5.index[i]
-        if t < since:
-            continue
-        in_zone = m5.Low.iloc[i] <= z["hi"] and m5.High.iloc[i] >= z["lo"]
-        sigs = candle_signals(m5, i, direction) if in_zone else []
-        if bos(m5, i, direction, z):
-            sigs.append("BOS")
-        if sigs:
-            return i, sigs
-    return None, None
-
-
-# ---------------- context + scan ----------------
+# ---------------- context ----------------
 def build_context(name, h1, m15, m5, window_min):
     """Everything derived from the data: price, ATRs, HTF zones, 15M zones, 5M zones, bias."""
     last = m5.index[-1]
@@ -262,38 +229,275 @@ def build_context(name, h1, m15, m5, window_min):
             "bias": htf_bias(h1, h4, price, a1, htf_live), "h4": h4}
 
 
-def swing_target(m15, entry, direction, n=3, days=3):
-    """Nearest 15M pivot high above (long) / pivot low below (short) entry in the last few days. Used only when there is no opposing 15M zone."""
-    d = m15[m15.index >= m15.index[-1] - timedelta(days=days)]
-    best = None
+# ---------------- structure, targets, sizing ----------------
+def pivots(df, n, days, kind):
+    """Swing highs ('high') or lows ('low') as (price, time), confirmed by n bars each side, over the last `days`."""
+    if df is None or len(df) < 2 * n + 1:
+        return []
+    d = df[df.index >= df.index[-1] - timedelta(days=days)]
+    col = d.High if kind == "high" else d.Low
+    out = []
     for i in range(n, len(d) - n):
-        w = d.iloc[i - n:i + n + 1]
-        if direction == "long" and d.High.iloc[i] == w.High.max() and d.High.iloc[i] > entry:
-            best = d.High.iloc[i] if best is None else min(best, d.High.iloc[i])
-        if direction == "short" and d.Low.iloc[i] == w.Low.min() and d.Low.iloc[i] < entry:
-            best = d.Low.iloc[i] if best is None else max(best, d.Low.iloc[i])
-    return float(best) if best is not None else None
+        w = col.iloc[i - n:i + n + 1]
+        v = col.iloc[i]
+        if (kind == "high" and v == w.max()) or (kind == "low" and v == w.min()):
+            out.append((float(v), d.index[i]))
+    return out
+
+
+def structural_levels(direction, entry, htf_live, h1, m15):
+    """Real structure beyond the entry in the trade direction: opposing 1H/4H zones (near edge) and swing highs/lows.
+    Returns [(price, label)] nearest first."""
+    lv = []
+    for z in htf_live:
+        if direction == "long" and z["type"] == "supply" and z["lo"] > entry:
+            lv.append((z["lo"], f"{z['tf']} supply"))
+        if direction == "short" and z["type"] == "demand" and z["hi"] < entry:
+            lv.append((z["hi"], f"{z['tf']} demand"))
+    kind, word = ("high", "high") if direction == "long" else ("low", "low")
+    for df, n, days, tf in ((h1, PIVOT_1H_N, PIVOT_1H_DAYS, "1H"), (m15, PIVOT_15M_N, PIVOT_15M_DAYS, "15M")):
+        for p, _ in pivots(df, n, days, kind):
+            if (direction == "long" and p > entry) or (direction == "short" and p < entry):
+                lv.append((p, f"{tf} swing {word}"))
+    lv.sort(key=lambda x: abs(x[0] - entry))
+    out = []
+    for p, lab in lv:            # drop near-duplicate levels
+        if not out or abs(p - out[-1][0]) > 1e-9 + 0.0002 * abs(p):
+            out.append((p, lab))
+    return out
+
+
+def select_targets(direction, entry, stop_dist, levels, min_r):
+    """TP1 = nearest structural level with R >= min_r. TP2 aims at TARGET_R_TP2.
+    Returns (dict | None, reason_if_none)."""
+    sgn = 1 if direction == "long" else -1
+    R = lambda p: abs(p - entry) / stop_dist
+    if not levels:
+        return None, "no structural level (opposing 1H/4H zone or swing) beyond the entry"
+    tp1 = next((l for l in levels if R(l[0]) >= min_r), None)
+    if tp1 is None:
+        far = max(levels, key=lambda l: R(l[0]))
+        return None, f"structure does not offer {min_r:g}R (farthest level {far[1]} at {R(far[0]):.1f}R, nearest {R(levels[0][0]):.1f}R)"
+    r1 = R(tp1[0])
+    t = {"tp1": tp1[0], "tp1_src": tp1[1], "r1": r1, "tp2": None, "tp2_src": None, "r2": None}
+    if r1 >= TARGET_R_TP2:
+        return t, None
+    price10 = entry + sgn * TARGET_R_TP2 * stop_dist
+    nxt = next((l for l in levels if R(l[0]) >= r1 + 1.0), None)
+    if nxt is None:
+        t.update(tp2=price10, tp2_src="10R target (no structure beyond TP1)", r2=TARGET_R_TP2)
+    elif R(nxt[0]) >= TARGET_R_TP2:
+        t.update(tp2=price10, tp2_src=f"10R target (next structure {nxt[1]} at {R(nxt[0]):.1f}R)", r2=TARGET_R_TP2)
+    else:
+        t.update(tp2=nxt[0], tp2_src=nxt[1], r2=R(nxt[0]))
+    return t, None
+
+
+def lot_size(sym, stop_dist):
+    """Lots for RISK_USD: gold = risk / (stop $ x 100), US30 = risk / (stop pts x $1). Floored to 0.01, minimum 0.01."""
+    per = GOLD_USD_PER_POINT_PER_LOT if sym == "GOLD" else US30_USD_PER_POINT_PER_LOT
+    lots = math.floor(RISK_USD / (stop_dist * per) * 100 + 1e-9) / 100
+    min_applied = lots < MIN_LOT
+    lots = max(lots, MIN_LOT)
+    return round(lots, 2), lots * stop_dist * per, min_applied
 
 
 def overlaps(a, b):
     return not (a["hi"] < b["lo"] or a["lo"] > b["hi"])
 
 
+def build_order(sym, z, ref5, ctx, h1, m15, now):
+    """Turn a fresh untouched 15M zone into a pending limit order. Returns (order | None, code, reason)."""
+    direction = "long" if z["type"] == "demand" else "short"
+    price, a15, bias = ctx["price"], ctx["a15"], ctx["bias"]
+    base = ref5 or z
+    if direction == "long":
+        entry, far = base["hi"], base["lo"]
+        sl = far - STOP_BUFFER_ATR * a15
+    else:
+        entry, far = base["lo"], base["hi"]
+        sl = far + STOP_BUFFER_ATR * a15
+    if (direction == "long" and price <= entry) or (direction == "short" and price >= entry):
+        return None, "side", f"price {price:.2f} is already at/through the limit level {entry:.2f}"
+    if abs(price - entry) > MAX_ENTRY_DISTANCE_ATR * a15:
+        return None, "far", f"entry {entry:.2f} is more than {MAX_ENTRY_DISTANCE_ATR:g} ATR15 from price {price:.2f}"
+    stop_dist = abs(entry - sl)
+    floor = MIN_STOP[sym]
+    floor_applied = False
+    if stop_dist < floor:
+        stop_dist, floor_applied = floor, True
+        sl = entry - floor if direction == "long" else entry + floor
+    if stop_dist > MAX_RISK_ATR * a15:
+        return None, "wide", f"stop {stop_dist:.2f} is wider than {MAX_RISK_ATR:g} ATR15 ({a15:.2f})"
+    counter = (direction == "long" and bias["label"] == "bearish") or (direction == "short" and bias["label"] == "bullish")
+    need = MIN_R_TP1_COUNTER if counter else MIN_R_TP1
+    levels = structural_levels(direction, entry, ctx["htf_live"], h1, m15)
+    t, why = select_targets(direction, entry, stop_dist, levels, need)
+    if t is None:
+        return None, "r", why + (f" (counter-bias, needs {need:g}R)" if counter else f" (needs {need:g}R)")
+    lots, risk, min_applied = lot_size(sym, stop_dist)
+    conf = [h for h in ctx["htf_live"] if h["type"] == z["type"] and overlaps(h, z)]
+    exp = min(now + timedelta(hours=ORDER_MAX_AGE_H),
+              now.astimezone(SAST).replace(hour=SESSION[1], minute=0, second=0, microsecond=0))
+    o = {"id": f"{sym}|{z['id']}", "sym": sym, "dir": direction, "z_id": z["id"], "z_lo": z["lo"], "z_hi": z["hi"],
+         "ref_lo": ref5["lo"] if ref5 else None, "ref_hi": ref5["hi"] if ref5 else None,
+         "entry": entry, "sl": sl, "stop_dist": stop_dist, "floor_applied": floor_applied,
+         "tp1": t["tp1"], "tp1_src": t["tp1_src"], "r1": t["r1"], "tp2": t["tp2"], "tp2_src": t["tp2_src"], "r2": t["r2"],
+         "lots": lots, "risk_usd": risk, "lot_min_applied": min_applied,
+         "bias": bias["label"], "bias_why": bias["why"], "counter": counter,
+         "confluence": (f"{conf[0]['tf']} {conf[0]['type']} {conf[0]['lo']:.0f}-{conf[0]['hi']:.0f}" if conf else None),
+         "price_at_set": price, "created": now.isoformat(), "expires_at": exp.astimezone(UTC).isoformat(),
+         "checked": None, "status": "pending", "info_only": False}
+    return o, None, None
+
+
+# ---------------- order lifecycle ----------------
+TERMINAL = ("invalidated", "expired", "sl", "tp1", "tapped_capped", "info")
+
+
+def _close_trade(o, res, ts):
+    o["status"] = res
+    o["result_ts"] = ts.isoformat()
+    o["r_result"] = -1.0 if res == "sl" else o["r1"]
+
+
+def advance_order(o, m5, now):
+    """Walk completed 5M bars after o['checked']. Mutates o; returns events [{kind, ts, reason}].
+    pending : bar low <= entry (long) / high >= entry (short) -> TRIGGERED (and SL on the same bar if the stop is also hit)
+              TP1 reached without tapping the entry -> INVALIDATED; a candle that gaps past and closes beyond the zone -> INVALIDATED
+    triggered: SL hit -> sl (same-bar SL+TP1 counts as SL); TP1 hit -> tp1
+    pending past expires_at -> EXPIRED."""
+    ev = []
+    long = o["dir"] == "long"
+    chk = pd.Timestamp(o["checked"]) if o.get("checked") else None
+    exp = datetime.fromisoformat(o["expires_at"])
+    bars = m5 if chk is None else m5[m5.index > chk]
+    for ts, b in bars.iterrows():
+        if o["status"] == "pending" and ts >= exp:
+            break
+        if o["status"] == "pending":
+            tapped = b.Low <= o["entry"] if long else b.High >= o["entry"]
+            reached = b.High >= o["tp1"] if long else b.Low <= o["tp1"]
+            through = b.Close < o["z_lo"] if long else b.Close > o["z_hi"]
+            gapped = b.Open < o["z_lo"] if long else b.Open > o["z_hi"]
+            if tapped and through and gapped:
+                o["status"] = "invalidated"
+                ev.append({"kind": "INVALIDATED", "ts": ts, "reason": "a 5M candle gapped through and closed beyond the zone"})
+            elif tapped:
+                o["status"], o["trig_ts"] = "triggered", ts.isoformat()
+                ev.append({"kind": "TRIGGERED", "ts": ts})
+                if (b.Low <= o["sl"]) if long else (b.High >= o["sl"]):
+                    _close_trade(o, "sl", ts); ev.append({"kind": "SL", "ts": ts})
+            elif reached:
+                o["status"] = "invalidated"
+                ev.append({"kind": "INVALIDATED", "ts": ts, "reason": "price reached TP1 without tapping the entry"})
+            elif through:
+                o["status"] = "invalidated"
+                ev.append({"kind": "INVALIDATED", "ts": ts, "reason": "a 5M candle closed through the zone"})
+        elif o["status"] == "triggered":
+            sl_hit = b.Low <= o["sl"] if long else b.High >= o["sl"]
+            tp_hit = b.High >= o["tp1"] if long else b.Low <= o["tp1"]
+            if sl_hit:
+                _close_trade(o, "sl", ts); ev.append({"kind": "SL", "ts": ts})
+            elif tp_hit:
+                _close_trade(o, "tp1", ts); ev.append({"kind": "TP1", "ts": ts})
+        o["checked"] = ts.isoformat()
+        if o["status"] in TERMINAL:
+            break
+    if o["status"] == "pending" and now >= exp:
+        o["status"] = "expired"
+        ev.append({"kind": "EXPIRED", "ts": now})
+    return ev
+
+
+def process(state, snaps, cands, now, allow_create):
+    """Advance all open orders, apply the daily TRIGGERED cap, then create new orders from `cands`.
+    Returns messages to send: [{key, kind, oid, ...}]. Dedupe of sends is handled by the outbox (state['sent'])."""
+    msgs = []
+    orders = state.setdefault("orders", {})
+    events = []
+    for oid, o in orders.items():
+        if o["status"] in ("pending", "triggered"):
+            sn = snaps.get(o["sym"])
+            if not sn or sn.get("m5") is None:
+                continue
+            for e in advance_order(o, sn["m5"], now):
+                e["oid"] = oid
+                events.append(e)
+    events.sort(key=lambda e: e["ts"])
+    for e in events:
+        o = orders[e["oid"]]
+        label = f"{o['sym']} {'BUY' if o['dir'] == 'long' else 'SELL'} LIMIT {o['entry']:.2f}"
+        tsl = e["ts"].astimezone(SAST).strftime("%a %H:%M SAST")
+        if e["kind"] == "TRIGGERED":
+            dkey = e["ts"].astimezone(SAST).date()
+            day = day_state(state, dkey)
+            if day.get("triggered", 0) >= MAX_TRIGGERS_PER_DAY:
+                o["status"] = "tapped_capped"
+                decide(o["sym"], f"TAPPED {label} at {tsl} but daily trade cap ({MAX_TRIGGERS_PER_DAY}) already reached - info only, do not take")
+                msgs.append({"key": f"TAPCAP|{o['id']}", "kind": "TAPCAP", "oid": o["id"], "ts": e["ts"].isoformat()})
+                continue
+            day["triggered"] = day.get("triggered", 0) + 1
+            o["trig_day"] = dkey.isoformat()
+            o["trade_no"] = day["triggered"]
+            day.setdefault("signals", []).append(
+                f"{o['sym']} {'BUY' if o['dir'] == 'long' else 'SELL'} @ {o['entry']:.2f} SL {o['sl']:.2f} TP1 {o['tp1']:.2f} ({o['r1']:.1f}R)")
+            decide(o["sym"], f"TRIGGERED {label} at {tsl} (trade {day['triggered']}/{MAX_TRIGGERS_PER_DAY} today)")
+            msgs.append({"key": f"TRIG|{o['id']}", "kind": "TRIGGERED", "oid": o["id"], "ts": e["ts"].isoformat()})
+            if day["triggered"] >= MAX_TRIGGERS_PER_DAY:
+                others = [x for x in orders.values() if x["status"] == "pending" and not x.get("info_only") and x["id"] != o["id"]]
+                decide("ALL", f"daily trade cap reached ({MAX_TRIGGERS_PER_DAY}/{MAX_TRIGGERS_PER_DAY}); {len(others)} other pending limit(s) to cancel")
+                msgs.append({"key": f"CAP|{dkey.isoformat()}", "kind": "CAP", "oid": None, "date": dkey.isoformat(),
+                             "pending": [x["id"] for x in others]})
+        elif e["kind"] in ("INVALIDATED",):
+            decide(o["sym"], f"INVALIDATED {label}: {e['reason']}")
+            msgs.append({"key": f"INV|{o['id']}", "kind": "INVALIDATED", "oid": o["id"], "reason": e["reason"]})
+        elif e["kind"] == "EXPIRED":
+            decide(o["sym"], f"EXPIRED {label} (not tapped before {datetime.fromisoformat(o['expires_at']).astimezone(SAST):%H:%M} SAST)")
+            msgs.append({"key": f"EXP|{o['id']}", "kind": "EXPIRED", "oid": o["id"]})
+        elif e["kind"] in ("SL", "TP1"):
+            decide(o["sym"], f"RESULT {label}: {'stop hit, -1R' if e['kind'] == 'SL' else 'TP1 hit, +%.1fR' % o['r1']} at {tsl}")
+    if allow_create:
+        today = day_state(state, now.astimezone(SAST).date())
+        capped = today.get("triggered", 0) >= MAX_TRIGGERS_PER_DAY
+        for c in sorted(cands, key=lambda c: (c["counter"], -c["r1"])):
+            if c["id"] in orders:
+                continue
+            c["info_only"] = capped
+            sn = snaps.get(c["sym"])
+            c["checked"] = sn["m5"].index[-1].isoformat() if sn and sn.get("m5") is not None and len(sn["m5"]) else now.isoformat()
+            if capped:
+                c["status"] = "info"
+            orders[c["id"]] = c
+            decide(c["sym"], f"SET LIMIT {c['dir'].upper()} {c['entry']:.2f} SL {c['sl']:.2f} TP1 {c['tp1']:.2f} ({c['r1']:.1f}R)"
+                             f" bias {c['bias']}" + (" COUNTER-BIAS" if c["counter"] else "")
+                             + (" HTF-confluence" if c["confluence"] else "")
+                             + (" - INFO ONLY, daily trade cap reached" if capped else ""))
+            msgs.append({"key": f"SET|{c['id']}", "kind": "SET", "oid": c["id"]})
+    return msgs
+
+
+# ---------------- context + scan ----------------
+def log_once(state, key, sym, msg):
+    sk = state.setdefault("skip_log", {})
+    if key in sk:
+        return
+    sk[key] = NOW.isoformat()
+    decide(sym, msg)
+
+
 def scan(name, ticker, state):
-    sigs = []
+    """Fetch data, build zones, return ([candidate orders], ok, snap). Does not touch state['orders']."""
+    cands = []
     h1 = fetch(ticker, "1h", "60d")
     m15 = fetch(ticker, "15m", "15d")
     m5 = fetch(ticker, "5m", "10d")
     if h1 is None or m15 is None or m5 is None:
         decide(name, "SKIP data unavailable from Yahoo Finance (will retry next run)")
-        return sigs, False, None
+        return cands, False, None
     h1, m15, m5 = completed(h1, 60), completed(m15, 15), completed(m5, 5)
     last = m5.index[-1]
-    prev = state.get("last_run")
-    gap_min = (NOW - datetime.fromisoformat(prev)).total_seconds() / 60 if prev else CATCHUP_MIN_MIN
-    look_min = min(max(gap_min + 5, CATCHUP_MIN_MIN), CATCHUP_MAX_MIN)
-    window_min = max(TAP_WINDOW_MIN, look_min)
-    ctx = build_context(name, h1, m15, m5, window_min)
+    ctx = build_context(name, h1, m15, m5, TAP_WINDOW_MIN)
     price, a15, bias = ctx["price"], ctx["a15"], ctx["bias"]
     snap = {"price": price, "stale": False, "last": f"{last.astimezone(SAST):%a %H:%M} SAST", "h1": h1, "m5": m5,
             "atr1": ctx["a1"], "atr15": a15, "bias": bias, "htf": ctx["htf_live"], "z15": ctx["z15_live"],
@@ -301,112 +505,25 @@ def scan(name, ticker, state):
     if NOW - last > timedelta(minutes=90):
         decide(name, f"SKIP market looks closed/stale (last 5M bar {last.astimezone(SAST):%a %H:%M} SAST)")
         snap["stale"] = True
-        return sigs, True, snap
-    z15, htf_live = ctx["z15_live"], ctx["htf_live"]
+        return cands, True, snap
+    z15 = ctx["z15_live"]
     decide(name, f"price {price:.2f} | ATR15 {a15:.2f} | bias {bias['label']} ({bias['why']}) | 15M zones: "
-                 f"{sum(1 for z in z15 if z['fresh'])} fresh, {sum(1 for z in z15 if not z['fresh'])} tapped earlier, "
-                 f"{len(ctx['z15']) - len(z15)} broken | HTF live {len(htf_live)}")
-    if prev and gap_min > CATCHUP_MIN_MIN:
-        decide(name, f"catch-up: previous run {gap_min:.0f} min ago, re-checking 5M bars since "
-                     f"{(NOW - timedelta(minutes=look_min)).astimezone(SAST):%H:%M} SAST")
-    win_start = NOW - timedelta(minutes=look_min)
-    cands = []
+                 f"{sum(1 for z in z15 if z['untouched'])} untouched, {sum(1 for z in z15 if not z['untouched'])} tapped, "
+                 f"{len(ctx['z15']) - len(z15)} broken | HTF live {len(ctx['htf_live'])}")
     for z in z15:
+        oid = f"{name}|{z['id']}"
+        if oid in state.get("orders", {}) or not z["untouched"]:
+            continue
+        age_h = (NOW - z["formed_end"]).total_seconds() / 3600
+        if age_h > ZONE_MAX_AGE_FOR_ORDER_H:
+            continue
+        o, code, why = build_order(name, z, refine_5m(z, ctx["z5"], a15), ctx, h1, m15, NOW)
         zl = f"15M {z['type']} {z['lo']:.2f}-{z['hi']:.2f}"
-        direction = "long" if z["type"] == "demand" else "short"
-        key = f"{name}|{z['id']}"
-        if key in state["alerted"]:
+        if o is None:
+            log_once(state, f"{oid}|{code}", name, f"SKIP {zl}: {why}")
             continue
-        if z["untouched"]:
-            dist = (price - z["hi"]) if z["type"] == "demand" else (z["lo"] - price)
-            if 0 < dist <= 1.0 * a15:
-                snap["setups"].append(f"{zl} ({'buy' if direction == 'long' else 'sell'}) approaching, {dist:.0f} away")
-            continue
-        if not z["fresh"]:
-            if z["tap"] >= NOW - timedelta(hours=6):
-                decide(name, f"SKIP {zl} already tapped earlier ({z['tap'].astimezone(SAST):%H:%M} SAST), not fresh")
-            continue
-        # tapped recently: look for 5M confirmation since the tap, within the catch-up window
-        since = max(z["tap"], z["formed_end"])
-        idx, sigs_found = find_trigger(m5, z, direction, since)
-        if idx is None:
-            decide(name, f"WAIT {zl} tapped {z['tap'].astimezone(SAST):%H:%M} SAST, no 5M confirmation yet")
-            snap["setups"].append(f"{zl} ({'buy' if direction == 'long' else 'sell'}) tapped, waiting for 5M confirmation")
-            continue
-        tbar = m5.index[idx]
-        if tbar + timedelta(minutes=5) <= win_start:
-            decide(name, f"SKIP {zl} 5M {'+'.join(sigs_found)} at {tbar.astimezone(SAST):%H:%M} SAST is older than the catch-up window")
-            continue
-        entry = float(m5.Close.iloc[idx])
-        ref5 = refine_5m(z, ctx["z5"], a15)
-        buf = STOP_BUFFER_ATR * a15
-        base_lo, base_hi = (ref5["lo"], ref5["hi"]) if ref5 else (z["lo"], z["hi"])
-        sl = base_lo - buf if direction == "long" else base_hi + buf
-        risk = abs(entry - sl)
-        if risk < MIN_RISK_ATR * a15:
-            sl = entry - MIN_RISK_ATR * a15 if direction == "long" else entry + MIN_RISK_ATR * a15
-            risk = MIN_RISK_ATR * a15
-        if risk > MAX_RISK_ATR * a15:
-            decide(name, f"SKIP {zl} confirmed (5M {'+'.join(sigs_found)}) but stop too wide ({risk:.2f} > {MAX_RISK_ATR} ATR15)")
-            continue
-        # targets
-        if direction == "long":
-            opp15 = sorted([o for o in z15 if o["type"] == "supply" and o["lo"] > entry], key=lambda o: o["lo"])
-            opph = sorted([o for o in htf_live if o["type"] == "supply" and o["lo"] > entry], key=lambda o: o["lo"])
-        else:
-            opp15 = sorted([o for o in z15 if o["type"] == "demand" and o["hi"] < entry], key=lambda o: -o["hi"])
-            opph = sorted([o for o in htf_live if o["type"] == "demand" and o["hi"] < entry], key=lambda o: -o["hi"])
-        edge = (lambda o: o["lo"]) if direction == "long" else (lambda o: o["hi"])
-        if opp15:
-            tp1, tp1_src = edge(opp15[0]), "15M " + opp15[0]["type"]
-        else:
-            sw = swing_target(m15, entry, direction)
-            if sw is None:
-                decide(name, f"SKIP {zl} confirmed (5M {'+'.join(sigs_found)}) but no opposing 15M zone or 15M swing for TP1")
-                continue
-            tp1, tp1_src = sw, "15M swing high" if direction == "long" else "15M swing low"
-        beyond = (lambda p: p > tp1) if direction == "long" else (lambda p: p < tp1)
-        tp2, tp2_src = None, None
-        for o in opph:
-            if beyond(edge(o)):
-                tp2, tp2_src = edge(o), f"{o['tf']} {o['type']}"
-                break
-        rr = abs(tp1 - entry) / risk
-        counter = (direction == "long" and bias["label"] == "bearish") or (direction == "short" and bias["label"] == "bullish")
-        need = MIN_RR_COUNTER if counter else MIN_RR
-        tag = f"{zl} 5M {'+'.join(sigs_found)} @ {tbar.astimezone(SAST):%H:%M}"
-        if rr < need:
-            decide(name, f"SKIP {tag}: RR {rr:.2f} < {need}" + (" (counter-bias needs 3)" if counter else ""))
-            continue
-        # sanity: setup must still be alive
-        after = m5.iloc[idx + 1:]
-        if len(after):
-            if (direction == "long" and after.Low.min() <= sl) or (direction == "short" and after.High.max() >= sl):
-                decide(name, f"SKIP {tag}: stop {sl:.2f} was already hit after the trigger")
-                continue
-            moved = (after.High.max() - entry) if direction == "long" else (entry - after.Low.min())
-            if moved >= abs(tp1 - entry):
-                decide(name, f"SKIP {tag}: TP1 {tp1:.2f} already reached after the trigger (missed)")
-                continue
-        conf = [h for h in htf_live if h["type"] == z["type"] and overlaps(h, z)]
-        conf_s = f"{conf[0]['tf']} {conf[0]['type']} {conf[0]['lo']:.0f}-{conf[0]['hi']:.0f}" if conf else None
-        if counter:
-            decide(name, f"COUNTER-BIAS {tag}: bias {bias['label']}, RR {rr:.2f} >= 3 so it is sent, marked lower confidence")
-        cands.append({"sym": name, "zone": z, "dir": direction, "entry": entry, "sl": sl, "tp": tp1, "tp1_src": tp1_src,
-                      "tp2": tp2, "tp2_src": tp2_src, "rr": rr, "rr2": (abs(tp2 - entry) / risk if tp2 else None),
-                      "trig": f"5M {'+'.join(sigs_found)} @ {tbar.astimezone(SAST):%H:%M} SAST", "ref5": ref5,
-                      "bias": bias, "confluence": conf_s, "counter": counter, "zl": zl, "now": price, "trig_ts": tbar.isoformat(),
-                      "late": abs(price - entry) > 0.5 * a15, "conf": f"5M {'+'.join(sigs_found)}"})
-    if cands:
-        cands.sort(key=lambda s: (not s["counter"], s["confluence"] is not None, s["rr"]), reverse=True)
-        best = cands[0]
-        decide(name, f"SIGNAL {best['dir'].upper()} {best['zl']} entry {best['entry']:.2f} SL {best['sl']:.2f} "
-                     f"TP1 {best['tp']:.2f} RR {best['rr']:.2f} bias {bias['label']}"
-                     + (" COUNTER-BIAS" if best["counter"] else "") + (" HTF-confluence" if best["confluence"] else ""))
-        sigs.append(best)
-        for c in cands[1:]:
-            decide(name, f"SKIP {c['zl']} also valid but a better-ranked signal was sent this run (re-checked next run)")
-    return sigs, True, snap
+        cands.append(o)
+    return cands, True, snap
 
 
 # ---------------- telegram ----------------
@@ -428,30 +545,6 @@ def telegram(text):
     return ok
 
 
-def fmt(s):
-    z, ref = s["zone"], s.get("ref5")
-    arrow = "BUY (long)" if s["dir"] == "long" else "SELL (short)"
-    d = 0 if s["sym"] == "US30" else 1
-    n = lambda v: f"{v:.{d}f}"
-    L = [f"{s['sym']} {arrow}"]
-    if s["counter"]:
-        L.append("⚠️ counter-bias, lower confidence")
-    L.append(f"Entry {n(s['entry'])} ({s['trig']})")
-    L.append(f"SL {n(s['sl'])}")
-    L.append(f"TP1 {n(s['tp'])} ({s['tp1_src']})")
-    if s.get("tp2") is not None:
-        L.append(f"TP2 {n(s['tp2'])} ({s['tp2_src']}, RR 1:{s['rr2']:.1f})")
-    L.append(f"RR 1:{s['rr']:.1f} to TP1")
-    L.append(f"15M zone: {z['type']} {n(z['lo'])}-{n(z['hi'])}" + (f" | 5M refined {n(ref['lo'])}-{n(ref['hi'])}" if ref else " | no 5M base inside"))
-    L.append(f"Bias (1H/4H): {s['bias']['label']} - {s['bias']['why']}")
-    L.append("HTF confluence: " + (s["confluence"] if s["confluence"] else "none"))
-    if s.get("late"):
-        L.append(f"Price now {n(s['now'])} - setup is {abs(s['now'] - s['entry']):.0f} pts past entry, check before acting")
-    L.append(f"Time: {now_sast()}")
-    L.append("Futures price (GC=F/YM=F) is offset from broker spot - adjust levels on your chart.")
-    L.append(DISCLAIMER)
-    return "\n".join(L)
-
 
 # ---------------- state / logs ----------------
 def load_state():
@@ -460,12 +553,15 @@ def load_state():
     except Exception:
         s = {}
     s.setdefault("alerted", {}); s.setdefault("online_sent", False)
-    cut = (NOW - timedelta(days=90)).isoformat()
-    s["alerted"] = {k: v for k, v in s["alerted"].items() if v >= cut}
+    s.setdefault("orders", {}); s.setdefault("sent", {}); s.setdefault("outbox", []); s.setdefault("skip_log", {})
+    cut = (NOW - timedelta(days=30)).isoformat()
+    s["skip_log"] = {k: v for k, v in s["skip_log"].items() if v >= cut}
+    s["orders"] = {k: o for k, o in s["orders"].items()
+                   if o["status"] in ("pending", "triggered") or o["created"] >= cut}
     return s
 
 
-def write_logs(state, sigs):
+def write_logs(state, texts):
     json.dump(state, open(STATE_FILE, "w"), indent=1, sort_keys=True)
     old = []
     if os.path.exists(DEC_FILE):
@@ -473,11 +569,11 @@ def write_logs(state, sigs):
     lines = (old + decisions)[-LOG_MAX_LINES:]
     open(DEC_FILE, "w").write("# Decision log (every scan decision, newest last)\n\n" + "\n".join(lines) + "\n")
     if not os.path.exists(SIG_FILE):
-        open(SIG_FILE, "w").write("# Signals sent (signals only - no trades are placed)\n\n")
-    if sigs:
+        open(SIG_FILE, "w").write("# Alerts sent (limit-order alerts only - no trades are placed)\n\n")
+    if texts:
         with open(SIG_FILE, "a") as f:
-            for s in sigs:
-                f.write(f"## {now_sast()} - {s['sym']} {s['dir'].upper()}\n```\n{fmt(s)}\n```\n\n")
+            for t in texts:
+                f.write(f"## {now_sast()}\n```\n{t}\n```\n\n")
 
 
 def day_state(state, d):
@@ -485,6 +581,200 @@ def day_state(state, d):
     for k in [k for k in days if k < (d - timedelta(days=30)).isoformat()]:
         del days[k]
     return days.setdefault(d.isoformat(), {"runs": 0, "signals": [], "skips": [], "open_sent": False, "close_sent": False})
+
+
+# ---------------- spot offset (free sources only) ----------------
+_offset_cache = {}
+
+
+def _get_json(url, timeout=10):
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "zone-scanner/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+    except Exception:
+        return None
+
+
+def spot_offset(sym):
+    """(offset futures-minus-spot, label) or (None, reason). GOLD: GC=F daily close minus a free daily XAU/USD snapshot
+    (currency-api, no key; approximate, updates once a day). US30: YM=F minus ^DJI cash index, only while both are live."""
+    if sym in _offset_cache:
+        return _offset_cache[sym]
+    res = (None, "not available")
+    try:
+        if sym == "GOLD":
+            j = _get_json("https://latest.currency-api.pages.dev/v1/currencies/xau.json")
+            spot, d = float(j["xau"]["usd"]), j["date"]
+            fut = yf.Ticker("GC=F").history(period="7d", interval="1d")
+            row = fut[[str(i.date()) == d for i in fut.index]]
+            if len(row) and 5 <= float(row.Close.iloc[-1]) - spot <= 60:
+                res = (float(row.Close.iloc[-1]) - spot, f"approx, from daily spot snapshot {d}")
+            else:
+                res = (GOLD_OFFSET_TYPICAL, "typical value, live spot not available")
+        else:
+            a = yf.Ticker("YM=F").history(period="1d", interval="1m")
+            b = yf.Ticker("^DJI").history(period="1d", interval="1m")
+            if len(a) and len(b) and abs((a.index[-1] - b.index[-1]).total_seconds()) <= 600:
+                res = (float(a.Close.iloc[-1] - b.Close.iloc[-1]), "YM=F minus ^DJI cash index, live")
+            else:
+                res = (None, "no live cash-index quote now - compare with your chart")
+    except Exception:
+        pass
+    _offset_cache[sym] = res
+    return res
+
+
+# ---------------- alert text ----------------
+def _fmtp(sym, v):
+    return f"{v:.2f}" if sym == "GOLD" else f"{v:.1f}"
+
+
+def _stop_txt(o):
+    return f"${o['stop_dist']:.2f}" if o["sym"] == "GOLD" else f"{o['stop_dist']:.1f} pts"
+
+
+def _head(o):
+    return f"{o['sym']} {'BUY' if o['dir'] == 'long' else 'SELL'} LIMIT"
+
+
+def build_message(kind, o, state=None, extra=None):
+    n = lambda v: _fmtp(o["sym"], v)
+    side = "below" if o["dir"] == "long" else "above"
+    if kind == "SET":
+        L = [f"{'🟢' if o['dir'] == 'long' else '🔴'} SET LIMIT - {_head(o)}"]
+        if o["counter"]:
+            L.append("⚠️ counter-bias, lower confidence")
+        if o.get("info_only"):
+            L.append(f"ℹ️ INFO ONLY - daily trade cap reached ({MAX_TRIGGERS_PER_DAY}/{MAX_TRIGGERS_PER_DAY}). Do not place.")
+        L.append(f"Entry (limit) {n(o['entry'])}")
+        L.append(f"SL {n(o['sl'])}  (stop {_stop_txt(o)})" + (" - sanity floor applied (spread+slippage)" if o["floor_applied"] else ""))
+        L.append(f"TP1 {n(o['tp1'])}  = {o['r1']:.1f}R  ({o['tp1_src']})")
+        if o["tp2"] is not None:
+            L.append(f"TP2 {n(o['tp2'])}  = {o['r2']:.1f}R  ({o['tp2_src']})")
+        else:
+            L.append("TP2 n/a (TP1 is already 10R+)")
+        unit = "$100/pt/lot" if o["sym"] == "GOLD" else "$1/pt/lot assumed"
+        L.append(f"Lot for ${RISK_USD:g} risk: {o['lots']:.2f} (about ${o['risk_usd']:.1f} risk, {unit})"
+                 + (" - minimum lot, risk is above $25" if o["lot_min_applied"] else ""))
+        L.append(f"15M zone {n(o['z_lo'])}-{n(o['z_hi'])}" + (f" | 5M refined {n(o['ref_lo'])}-{n(o['ref_hi'])}" if o["ref_lo"] is not None else " | no 5M base inside"))
+        L.append(f"Bias (1H/4H): {o['bias']} - {o['bias_why']}")
+        L.append("HTF confluence: " + (o["confluence"] if o["confluence"] else "none"))
+        L.append(f"Price now {n(o['price_at_set'])}, {abs(o['price_at_set'] - o['entry']):.{2 if o['sym'] == 'GOLD' else 1}f} {'above' if o['dir'] == 'long' else 'below'} entry")
+        L.append(f"Valid until {datetime.fromisoformat(o['expires_at']).astimezone(SAST):%H:%M} SAST (cancel after that)")
+        off, lab = spot_offset(o["sym"]) if not o.get("sample") else (o.get("sample_offset"), "sample")
+        fut = "GC=F" if o["sym"] == "GOLD" else "YM=F"
+        if off is not None:
+            sh = lambda v: n(v - off)
+            L.append(f"Offset: {fut} is {off:+.1f} vs spot ({lab}). Shifted for your CFD chart: entry {sh(o['entry'])} | SL {sh(o['sl'])} | TP1 {sh(o['tp1'])}"
+                     + (f" | TP2 {sh(o['tp2'])}" if o["tp2"] is not None else ""))
+        else:
+            L.append(f"Offset: {fut} futures price differs from your CFD chart ({lab}). Shift all levels by the current gap"
+                     + (" (GC=F is usually $20-25 above XAUUSD)." if o["sym"] == "GOLD" else "."))
+        L.append(DISCLAIMER)
+        return "\n".join(L)
+    if kind == "TRIGGERED":
+        ts = datetime.fromisoformat(o["trig_ts"]).astimezone(SAST)
+        L = [f"✅ TRIGGERED - {_head(o)}",
+             f"Entry {n(o['entry'])} tapped at {ts:%H:%M} SAST - order should be filled",
+             f"SL {n(o['sl'])} (stop {_stop_txt(o)})",
+             f"TP1 {n(o['tp1'])} = {o['r1']:.1f}R" + (f" | TP2 {n(o['tp2'])} = {o['r2']:.1f}R" if o["tp2"] is not None else ""),
+             f"Lot {o['lots']:.2f} (about ${o['risk_usd']:.1f} risk)"]
+        if o["counter"]:
+            L.append("⚠️ counter-bias, lower confidence")
+        L.append(f"Trade {o.get('trade_no', '?')} of {MAX_TRIGGERS_PER_DAY} today (SAST)")
+        L.append(DISCLAIMER)
+        return "\n".join(L)
+    if kind == "TAPCAP":
+        return (f"🚫 TAPPED but DAILY CAP REACHED ({MAX_TRIGGERS_PER_DAY}/{MAX_TRIGGERS_PER_DAY}) - {_head(o)} {n(o['entry'])}\n"
+                f"Do NOT take this trade. If the limit filled, close it / move on.\n{DISCLAIMER}")
+    if kind == "INVALIDATED":
+        return (f"❌ INVALIDATED (cancel order) - {_head(o)} {n(o['entry'])}\nReason: {extra}\n{DISCLAIMER}")
+    if kind == "EXPIRED":
+        return (f"⌛ EXPIRED (cancel order) - {_head(o)} {n(o['entry'])}\n"
+                f"Not tapped before {datetime.fromisoformat(o['expires_at']).astimezone(SAST):%H:%M} SAST; the scanner stops watching it.\n{DISCLAIMER}")
+    return f"{kind} {o['id']}"
+
+
+def build_cap_message(msg, state):
+    orders = state.get("orders", {})
+    pend = [orders[i] for i in msg.get("pending", []) if i in orders and orders[i]["status"] == "pending"]
+    L = [f"🛑 DAILY TRADE CAP REACHED ({MAX_TRIGGERS_PER_DAY}/{MAX_TRIGGERS_PER_DAY}). No more TRIGGERED alerts today (SAST)."]
+    if pend:
+        L.append("Cancel the other pending limits:")
+        L += [f"- {_head(o)} {_fmtp(o['sym'], o['entry'])}" for o in pend]
+    L.append(f"New SET LIMIT alerts are info only until tomorrow. Challenge limits: ${DAILY_LOSS_LIMIT_USD} daily, ${TOTAL_LOSS_LIMIT_USD} total.")
+    return "\n".join(L)
+
+
+def render(msg, state):
+    if msg["kind"] == "CAP":
+        return build_cap_message(msg, state)
+    o = state["orders"].get(msg["oid"])
+    if o is None:
+        return None
+    return build_message(msg["kind"], o, state, msg.get("reason"))
+
+
+# ---------------- outbox (dedupe + retry) ----------------
+def enqueue(state, msgs):
+    sent, box = state.setdefault("sent", {}), state.setdefault("outbox", [])
+    queued = {m["key"] for m in box}
+    for m in msgs:
+        if m["key"] in sent or m["key"] in queued:
+            continue
+        m["queued"] = NOW.isoformat()
+        box.append(m)
+
+
+def flush_outbox(state):
+    """Send queued alerts. A failed send stays queued (retried next run) until OUTBOX_MAX_AGE_MIN. Returns texts sent."""
+    sent, box, out, keep = state.setdefault("sent", {}), state.setdefault("outbox", []), [], []
+    for m in box:
+        if m["key"] in sent:
+            continue
+        text = render(m, state)
+        if text is None:
+            continue
+        if telegram(text):
+            sent[m["key"]] = NOW.isoformat()
+            out.append(text)
+            decide("ALL", f"alert sent: {m['key']}")
+            continue
+        age = (NOW - datetime.fromisoformat(m["queued"])).total_seconds() / 60
+        if age > OUTBOX_MAX_AGE_MIN:
+            decide("ALL", f"alert dropped (could not deliver for {age:.0f} min): {m['key']}")
+        else:
+            keep.append(m)
+            decide("ALL", f"Telegram send failed for {m['key']} - will retry next run")
+    state["outbox"] = keep
+    cut = (NOW - timedelta(days=30)).isoformat()
+    state["sent"] = {k: v for k, v in sent.items() if v >= cut}
+    return out
+
+
+def sample_orders(snaps):
+    """Synthetic SAMPLE order per pair for the format preview. Never stored."""
+    out = []
+    for name, sn in snaps.items():
+        if not sn:
+            continue
+        price, a15 = sn["price"], sn["atr15"]
+        entry = price - 1.2 * a15
+        far = entry - 0.35 * a15
+        sl = far - STOP_BUFFER_ATR * a15
+        stop = max(entry - sl, MIN_STOP[name])
+        lots, risk, mn = lot_size(name, stop)
+        o = {"id": f"{name}|SAMPLE", "sym": name, "dir": "long", "z_id": "SAMPLE", "z_lo": far, "z_hi": entry,
+             "ref_lo": None, "ref_hi": None, "entry": entry, "sl": entry - stop, "stop_dist": stop, "floor_applied": False,
+             "tp1": entry + 5.4 * stop, "tp1_src": "sample - 1H swing high", "r1": 5.4,
+             "tp2": entry + 10 * stop, "tp2_src": "10R target", "r2": 10.0, "lots": lots, "risk_usd": risk,
+             "lot_min_applied": mn, "bias": sn["bias"]["label"], "bias_why": sn["bias"]["why"], "counter": False,
+             "confluence": None, "price_at_set": price, "created": NOW.isoformat(),
+             "expires_at": (NOW + timedelta(hours=3)).isoformat(), "trig_ts": NOW.isoformat(), "trade_no": 1,
+             "sample": True, "sample_offset": GOLD_OFFSET_TYPICAL if name == "GOLD" else None, "status": "pending", "info_only": False}
+        out.append(o)
+    return out
 
 
 # ---------------- daily check-ins (09:00, 15:00, 19:00 SAST, every day) ----------------
@@ -537,7 +827,16 @@ def block(name, sn, entries=True, live=True):
     return "\n".join(out)
 
 
-def build_checkin(kind, sast, snaps, day, weekend, sample=False):
+def pending_lines(state):
+    out = []
+    for o in state.get("orders", {}).values():
+        if o["status"] == "pending" and not o.get("info_only"):
+            exp = datetime.fromisoformat(o["expires_at"]).astimezone(SAST)
+            out.append(f"{_head(o)} {_fmtp(o['sym'], o['entry'])} -> TP1 {_fmtp(o['sym'], o['tp1'])} ({o['r1']:.1f}R), until {exp:%H:%M}")
+    return out
+
+
+def build_checkin(kind, sast, snaps, day, weekend, sample=False, pending=None, results=None):
     tag = " (sample)" if sample else ""
     date = f"{sast:%a %d %b}"
     title = {"morning": "Morning update", "midday": "Midday update", "evening": "Evening wrap"}[kind]
@@ -548,13 +847,17 @@ def build_checkin(kind, sast, snaps, day, weekend, sample=False):
     else:
         lines = [f"{title} {date}{tag}"]
         if kind == "evening":
-            sigs = day.get("signal_results") or day.get("signals", [])
-            lines.append("Signals today: " + ("" if sigs else "none"))
-            lines += ["- " + x for x in sigs]
+            lines.append("Triggered today: " + ("" if (results or day.get("signals")) else "none"))
+            lines += ["- " + x for x in (results or day.get("signals", []))]
         lines += [block(n, snaps.get(n)) for n in SYMBOLS]
+        if pending:
+            lines.append(f"Pending limits ({len(pending)}):")
+            lines += ["- " + p for p in pending[:4]]
+        else:
+            lines.append("Pending limits: none")
         if kind == "midday":
             trig = day.get("signals", [])
-            lines.append("Triggered since morning: " + ("; ".join(trig) if trig else "none"))
+            lines.append(f"Triggered since morning ({day.get('triggered', 0)}/{MAX_TRIGGERS_PER_DAY} today): " + ("; ".join(trig) if trig else "none"))
             lines.append("New York opens 16:30 SAST.")
         if kind == "evening":
             lines.append("Zones above = what to watch tomorrow.")
@@ -562,23 +865,13 @@ def build_checkin(kind, sast, snaps, day, weekend, sample=False):
     return "\n".join(lines)
 
 
-def signal_results(day, snaps):
-    """For each signal sent today, check whether TP1 or SL was hit afterwards (5M bars)."""
+def trade_results(state, date_iso):
+    """Today's triggered trades with outcome (from tracked orders)."""
     out = []
-    for sg in day.get("signal_details", []):
-        sn = snaps.get(sg["sym"])
-        res = "open"
-        if sn and sn.get("m5") is not None:
-            after = sn["m5"][sn["m5"].index >= datetime.fromisoformat(sg["time"])]
-            for _, b in after.iterrows():
-                if sg["dir"] == "long":
-                    if b.Low <= sg["sl"]: res = "SL hit"; break
-                    if b.High >= sg["tp"]: res = "TP1 hit"; break
-                else:
-                    if b.High >= sg["sl"]: res = "SL hit"; break
-                    if b.Low <= sg["tp"]: res = "TP1 hit"; break
-        out.append(f"{sg['sym']} {sg['dir'].upper()} entry {sg['entry']:.2f} SL {sg['sl']:.2f} "
-                   f"TP1 {sg['tp']:.2f} RR 1:{sg['rr']:.1f} -> {res}")
+    for o in state.get("orders", {}).values():
+        if o.get("trig_day") == date_iso:
+            res = {"sl": "SL hit -1R", "tp1": f"TP1 hit +{o['r1']:.1f}R"}.get(o["status"], "open")
+            out.append(f"{_head(o)} {_fmtp(o['sym'], o['entry'])} SL {_fmtp(o['sym'], o['sl'])} TP1 {_fmtp(o['sym'], o['tp1'])} -> {res}")
     return out
 
 
@@ -595,6 +888,7 @@ def due_checkins(sast, day, forced=None):
     return due
 
 
+
 def main():
     sast = NOW.astimezone(SAST)
     weekday = sast.weekday() < 5
@@ -602,43 +896,49 @@ def main():
     mins = sast.hour * 60 + sast.minute
     in_session = weekday and SESSION[0] * 60 <= mins <= SESSION[1] * 60
     manual = EVENT == "workflow_dispatch"
+    sample_alerts = CHECKIN_ENV == "alerts"
     forced_checkin = CHECKIN_ENV if CHECKIN_ENV in CHECKINS else None
     state = load_state()
     day = day_state(state, sast.date())
-    # legacy close summary (18:45) is folded into the 19:00 evening wrap
     due = due_checkins(sast, day, forced_checkin)
-    # full signal scan: weekday session only (weekends: check-ins only). A sample check-in skips the signal scan.
-    do_scan = weekday and not forced_checkin and (in_session or FORCE or manual)
-    if not do_scan and not due:
+    # full scan: weekday session only (weekends: check-ins only). Sample runs never scan or touch orders.
+    do_scan = weekday and not forced_checkin and not sample_alerts and (in_session or FORCE or manual)
+    has_work = do_scan or due or sample_alerts or state["outbox"]
+    if not has_work:
         print("nothing due (outside session, no check-in window), skipping")
         return 0
     if do_scan and not in_session:
-        decide("ALL", "outside session hours - running anyway (manual/force run)")
-    all_sigs, any_ok, snaps = [], False, {}
-    if do_scan:
-        day["runs"] += 1
-    for name, tk in SYMBOLS.items():
-        try:
-            sg, ok, snap = scan(name, tk, state)
-        except Exception as e:
-            decide(name, f"ERROR {type(e).__name__}: {str(e)[:120]}")
-            sg, ok, snap = [], False, None
-        any_ok |= ok
-        snaps[name] = snap
+        decide("ALL", "outside session hours - running anyway (manual/force run); no new limit orders will be created")
+    snaps, cands, any_ok = {}, [], False
+    if do_scan or due or sample_alerts or any(o["status"] in ("pending", "triggered") for o in state["orders"].values()):
         if do_scan:
-            all_sigs += sg
-    sent = []
-    for x in all_sigs:
-        if telegram(fmt(x)):
-            state["alerted"][f"{x['sym']}|{x['zone']['id']}"] = NOW.isoformat()
-            sent.append(x)
-            day["signals"].append(f"{x['sym']} {x['dir'].upper()} entry {x['entry']:.2f} SL {x['sl']:.2f} "
-                                  f"TP1 {x['tp']:.2f} RR 1:{x['rr']:.1f}")
-            day.setdefault("signal_details", []).append(
-                {"sym": x["sym"], "dir": x["dir"], "entry": x["entry"], "sl": x["sl"], "tp": x["tp"],
-                 "rr": x["rr"], "time": NOW.isoformat()})
-        else:
-            decide(x["sym"], "Telegram send failed - will retry next run (not marked alerted)")
+            day["runs"] += 1
+        for name, tk in SYMBOLS.items():
+            try:
+                cs, ok, snap = scan(name, tk, state)
+            except Exception as e:
+                decide(name, f"ERROR {type(e).__name__}: {str(e)[:120]}")
+                cs, ok, snap = [], False, None
+            any_ok |= ok
+            snaps[name] = snap
+            cands += cs
+    texts = []
+    if sample_alerts:
+        tag = "(SAMPLE - format preview only, not a real setup)\n"
+        for o in sample_orders(snaps):
+            for kind in ("SET", "TRIGGERED"):
+                m = tag + build_message(kind, o)
+                print(f"--- sample {kind} {o['sym']} ---\n{m}\n---")
+                if telegram(m):
+                    decide("ALL", f"sample {kind} {o['sym']} sent")
+        write_logs(state, [])
+        return 0
+    if not forced_checkin:
+        allow_create = do_scan and in_session and mins <= NO_NEW_ORDERS_AFTER[0] * 60 + NO_NEW_ORDERS_AFTER[1]
+        if do_scan and in_session and not allow_create:
+            log_once(state, f"late|{sast.date()}", "ALL", f"no new limit orders after {NO_NEW_ORDERS_AFTER[0]}:{NO_NEW_ORDERS_AFTER[1]:02d} SAST")
+        enqueue(state, process(state, snaps, cands, NOW, allow_create))
+        texts += flush_outbox(state)
     for l in decisions:
         parts = [p.strip() for p in l.split("|", 2)]
         if len(parts) == 3 and (parts[2].startswith("SKIP") or parts[2].startswith("WAIT")) and "dedupe" not in parts[2]:
@@ -648,9 +948,11 @@ def main():
     day["skips"] = day["skips"][-40:]
 
     for kind in due:
+        results = trade_results(state, sast.date().isoformat()) if kind == "evening" else None
         if kind == "evening":
-            day["signal_results"] = signal_results(day, snaps)
-        msg = build_checkin(kind, sast, snaps, day, weekend, sample=bool(forced_checkin))
+            day["signal_results"] = results
+        msg = build_checkin(kind, sast, snaps, day, weekend, sample=bool(forced_checkin),
+                            pending=pending_lines(state), results=results)
         print(f"--- check-in {kind} ---\n{msg}\n---")
         if telegram(msg):
             if not forced_checkin:
@@ -664,11 +966,11 @@ def main():
             decide("ALL", f"check-in {kind} Telegram send failed - backup run will retry")
 
     if any_ok and not state["online_sent"]:
-        if telegram("Zone-to-zone scanner online (GOLD + US30, signals only, 09:00-19:00 SAST Mon-Fri)."):
+        if telegram("Zone-to-zone scanner online (GOLD + US30, limit-order alerts only, 09:00-19:00 SAST Mon-Fri)."):
             state["online_sent"] = True
     if do_scan:
         state["last_run"] = NOW.isoformat()
-    write_logs(state, sent)
+    write_logs(state, texts)
     return 0
 
 
