@@ -25,17 +25,19 @@
   "2026-12-10": {
    "close_sent": false,
    "open_sent": false,
-   "runs": 6,
+   "runs": 7,
    "signals": [],
    "skips": [
     "GOLD: SKIP 15M supply 3812.30-3826.00 5M pin bar @ 13:20: RR 0.17 < 2.0"
    ]
   }
  },
- "last_run": "2026-12-10T14:55:05.634637+00:00",
+ "last_run": "2026-12-10T16:20:13.126296+00:00",
  "online_sent": true,
  "orders": {},
  "outbox": [],
  "sent": {},
- "skip_log": {}
+ "skip_log": {
+  "late|2026-12-10": "2026-12-10T16:20:13.126296+00:00"
+ }
 }

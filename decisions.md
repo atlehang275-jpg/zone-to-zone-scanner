@@ -106,3 +106,6 @@
 - 2026-12-10 16:32 SAST | US30 | price 50179.00 | ATR15 99.29 | bias bearish (1H below EMA20, 24h -417, 4H below EMA20, near 1H supply) | 15M zones: 0 untouched, 2 tapped, 10 broken | HTF live 5
 - 2026-12-10 16:55 SAST | GOLD | price 3788.40 | ATR15 19.59 | bias bearish (1H below EMA20, 24h -13, 4H below EMA20) | 15M zones: 0 untouched, 1 tapped, 8 broken | HTF live 4
 - 2026-12-10 16:55 SAST | US30 | price 50324.00 | ATR15 127.57 | bias bearish (1H below EMA20, 24h -278, 4H below EMA20, at 1H supply) | 15M zones: 0 untouched, 2 tapped, 9 broken | HTF live 6
+- 2026-12-10 18:20 SAST | GOLD | price 3774.50 | ATR15 24.02 | bias bearish (1H below EMA20, 24h -43, 4H below EMA20) | 15M zones: 0 untouched, 1 tapped, 10 broken | HTF live 4
+- 2026-12-10 18:20 SAST | US30 | price 49685.00 | ATR15 199.07 | bias bearish (1H below EMA20, 24h -1286, 4H below EMA20, near 4H demand) | 15M zones: 0 untouched, 2 tapped, 10 broken | HTF live 5
+- 2026-12-10 18:20 SAST | ALL | no new limit orders after 18:15 SAST
