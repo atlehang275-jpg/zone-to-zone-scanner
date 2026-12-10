@@ -33,5 +33,9 @@
   }
  },
  "last_run": "2026-12-10T12:29:40.654175+00:00",
- "online_sent": true
+ "online_sent": true,
+ "orders": {},
+ "outbox": [],
+ "sent": {},
+ "skip_log": {}
 }

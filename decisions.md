@@ -91,3 +91,8 @@
 - 2026-12-10 14:29 SAST | GOLD | SKIP 15M supply 3812.30-3826.00 5M pin bar @ 13:20: RR 0.17 < 2.0
 - 2026-12-10 14:29 SAST | US30 | price 50416.00 | ATR15 66.43 | bias bearish (1H below EMA20, 24h -170, 4H below EMA20) | 15M zones: 0 fresh, 2 tapped earlier, 10 broken | HTF live 5
 - 2026-12-10 14:29 SAST | US30 | catch-up: previous run 95 min ago, re-checking 5M bars since 12:49 SAST
+- 2026-12-10 15:13 SAST | GOLD | price 3806.90 | ATR15 9.57 | bias neutral (1H above EMA20, 4H above EMA20, near 1H supply) | 15M zones: 0 untouched, 1 tapped, 8 broken | HTF live 4
+- 2026-12-10 15:13 SAST | US30 | price 50384.00 | ATR15 59.93 | bias bearish (1H below EMA20, 24h -187, 4H below EMA20) | 15M zones: 0 untouched, 2 tapped, 10 broken | HTF live 5
+- 2026-12-10 15:13 SAST | ALL | sample TRIGGERED GOLD sent
+- 2026-12-10 15:13 SAST | ALL | sample SET US30 sent
+- 2026-12-10 15:13 SAST | ALL | sample TRIGGERED US30 sent
