@@ -531,19 +531,23 @@ def telegram(text):
     t, c = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
     if not (t and c):
         print("telegram: secrets not set"); return False
-    try:
-        req = urllib.request.Request(f"https://api.telegram.org/bot{t}/sendMessage",
-                                     data=json.dumps({"chat_id": c, "text": text}).encode(),
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=15) as r:
-            ok = bool(json.loads(r.read()).get("ok"))
-    except urllib.error.HTTPError as e:
-        ok = False; print("telegram HTTP", e.code)
-    except Exception as e:
-        ok = False; print("telegram error", type(e).__name__)
+    ok = False
+    for attempt in range(3):          # retry transient network errors (not HTTP rejections)
+        try:
+            req = urllib.request.Request(f"https://api.telegram.org/bot{t}/sendMessage",
+                                         data=json.dumps({"chat_id": c, "text": text}).encode(),
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                ok = bool(json.loads(r.read()).get("ok"))
+            break
+        except urllib.error.HTTPError as e:
+            print("telegram HTTP", e.code)
+            break
+        except Exception as e:
+            print("telegram error", type(e).__name__)
+            time.sleep(2 * (attempt + 1))
     print(f"telegram ok={ok}")
     return ok
-
 
 
 # ---------------- state / logs ----------------
