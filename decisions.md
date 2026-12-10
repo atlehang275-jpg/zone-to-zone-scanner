@@ -96,3 +96,9 @@
 - 2026-12-10 15:13 SAST | ALL | sample TRIGGERED GOLD sent
 - 2026-12-10 15:13 SAST | ALL | sample SET US30 sent
 - 2026-12-10 15:13 SAST | ALL | sample TRIGGERED US30 sent
+- 2026-12-10 15:15 SAST | GOLD | price 3808.00 | ATR15 10.07 | bias neutral (1H above EMA20, 4H above EMA20, near 1H supply) | 15M zones: 0 untouched, 1 tapped, 8 broken | HTF live 4
+- 2026-12-10 15:15 SAST | US30 | price 50383.00 | ATR15 60.00 | bias bearish (1H below EMA20, 24h -188, 4H below EMA20) | 15M zones: 0 untouched, 2 tapped, 10 broken | HTF live 5
+- 2026-12-10 15:15 SAST | ALL | sample SET GOLD sent
+- 2026-12-10 15:15 SAST | ALL | sample TRIGGERED GOLD sent
+- 2026-12-10 15:15 SAST | ALL | sample SET US30 sent
+- 2026-12-10 15:15 SAST | ALL | sample TRIGGERED US30 sent
