@@ -125,3 +125,5 @@
 - 2026-12-11 15:55 SAST | GOLD | price 3744.60 | ATR15 8.48 | bias neutral (1H above EMA20, 24h -60, 4H below EMA20) | 15M zones: 1 untouched, 1 tapped, 8 broken | HTF live 5
 - 2026-12-11 15:55 SAST | US30 | price 49115.00 | ATR15 68.64 | bias bearish (1H below EMA20, 24h -1268, 4H below EMA20, at 4H demand) | 15M zones: 0 untouched, 1 tapped, 9 broken | HTF live 6
 - 2026-12-11 15:55 SAST | ALL | check-in midday sent
+- 2026-12-11 16:48 SAST | GOLD | price 3742.60 | ATR15 9.96 | bias neutral (1H above EMA20, 24h -57, 4H below EMA20) | 15M zones: 1 untouched, 1 tapped, 8 broken | HTF live 5
+- 2026-12-11 16:48 SAST | US30 | price 49180.00 | ATR15 77.86 | bias bearish (1H below EMA20, 24h -1235, 4H below EMA20, at 4H demand) | 15M zones: 0 untouched, 1 tapped, 9 broken | HTF live 6
