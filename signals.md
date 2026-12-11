@@ -17,3 +17,10 @@ Offset: GC=F is +22.0 vs spot (typical value, live spot not available). Shifted 
 Alert only, not financial advice. Confirm on your chart before acting.
 ```
 
+## 2026-12-11 12:37 SAST
+```
+❌ INVALIDATED (cancel order) - GOLD BUY LIMIT 3678.80
+Reason: price reached TP1 without tapping the entry
+Alert only, not financial advice. Confirm on your chart before acting.
+```
+

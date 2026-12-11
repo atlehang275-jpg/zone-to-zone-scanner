@@ -116,3 +116,7 @@
 - 2026-12-11 10:53 SAST | ALL | alert sent: SET|GOLD|15M|D|202612110630
 - 2026-12-11 10:53 SAST | GOLD | price 3731.40 | ATR15 10.79 | bias neutral (1H above EMA20, 24h -76, 4H below EMA20) | 15M zones: 1 untouched, 1 tapped, 8 broken | HTF live 5
 - 2026-12-11 10:53 SAST | US30 | price 48955.00 | ATR15 55.50 | bias bearish (1H below EMA20, 24h -1615, 4H below EMA20, at 4H demand) | 15M zones: 1 untouched, 1 tapped, 9 broken | HTF live 7
+- 2026-12-11 12:37 SAST | GOLD | price 3742.90 | ATR15 10.66 | bias neutral (1H above EMA20, 24h -50, 4H below EMA20) | 15M zones: 1 untouched, 1 tapped, 8 broken | HTF live 5
+- 2026-12-11 12:37 SAST | US30 | price 49164.00 | ATR15 80.86 | bias bearish (1H below EMA20, 24h -1261, 4H below EMA20, at 4H demand) | 15M zones: 0 untouched, 1 tapped, 9 broken | HTF live 6
+- 2026-12-11 12:37 SAST | GOLD | INVALIDATED GOLD BUY LIMIT 3678.80: price reached TP1 without tapping the entry
+- 2026-12-11 12:37 SAST | ALL | alert sent: INV|GOLD|15M|D|202612110630
