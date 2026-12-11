@@ -114,3 +114,5 @@
 - 2026-12-11 10:53 SAST | US30 | SKIP 15M supply 49044.00-49073.00: structure does not offer 5R (farthest level 15M swing low at 0.6R, nearest 0.6R) (needs 5R)
 - 2026-12-11 10:53 SAST | GOLD | SET LIMIT LONG 3678.80 SL 3674.28 TP1 3704.20 (5.6R) bias neutral HTF-confluence
 - 2026-12-11 10:53 SAST | ALL | alert sent: SET|GOLD|15M|D|202612110630
+- 2026-12-11 10:53 SAST | GOLD | price 3731.40 | ATR15 10.79 | bias neutral (1H above EMA20, 24h -76, 4H below EMA20) | 15M zones: 1 untouched, 1 tapped, 8 broken | HTF live 5
+- 2026-12-11 10:53 SAST | US30 | price 48955.00 | ATR15 55.50 | bias bearish (1H below EMA20, 24h -1615, 4H below EMA20, at 4H demand) | 15M zones: 1 untouched, 1 tapped, 9 broken | HTF live 7
