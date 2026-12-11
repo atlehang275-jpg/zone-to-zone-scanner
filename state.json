@@ -32,10 +32,12 @@
    ]
   },
   "2026-12-11": {
+   "checkin_evening": true,
    "checkin_midday": true,
-   "close_sent": false,
+   "close_sent": true,
    "open_sent": false,
    "runs": 7,
+   "signal_results": [],
    "signals": [],
    "skips": [
     "US30: SKIP 15M supply 49044.00-49073.00: structure does not offer 5R (farthest level 15M swing low at 0.6R, nearest 0.6R) (needs 5R)"
