@@ -30,14 +30,60 @@
    "skips": [
     "GOLD: SKIP 15M supply 3812.30-3826.00 5M pin bar @ 13:20: RR 0.17 < 2.0"
    ]
+  },
+  "2026-12-11": {
+   "close_sent": false,
+   "open_sent": false,
+   "runs": 1,
+   "signals": [],
+   "skips": [
+    "US30: SKIP 15M supply 49044.00-49073.00: structure does not offer 5R (farthest level 15M swing low at 0.6R, nearest 0.6R) (needs 5R)"
+   ]
   }
  },
- "last_run": "2026-12-10T16:20:13.126296+00:00",
+ "last_run": "2026-12-11T08:53:08.841462+00:00",
  "online_sent": true,
- "orders": {},
+ "orders": {
+  "GOLD|15M|D|202612110630": {
+   "bias": "neutral",
+   "bias_why": "1H above EMA20, 24h -75, 4H below EMA20",
+   "checked": "2026-12-11T08:40:00+00:00",
+   "confluence": "4H demand 3657-3682",
+   "counter": false,
+   "created": "2026-12-11T08:53:08.841462+00:00",
+   "dir": "long",
+   "entry": 3678.800048828125,
+   "expires_at": "2026-12-11T17:00:00+00:00",
+   "floor_applied": false,
+   "id": "GOLD|15M|D|202612110630",
+   "info_only": false,
+   "lot_min_applied": false,
+   "lots": 0.05,
+   "price_at_set": 3732.5,
+   "r1": 5.620589776578281,
+   "r2": 8.275996730752484,
+   "ref_hi": 3678.800048828125,
+   "ref_lo": 3675.89990234375,
+   "risk_usd": 22.59540666852672,
+   "sl": 3674.2809674944197,
+   "status": "pending",
+   "stop_dist": 4.519081333705344,
+   "sym": "GOLD",
+   "tp1": 3704.199951171875,
+   "tp1_src": "1H swing high",
+   "tp2": 3716.199951171875,
+   "tp2_src": "1H swing high",
+   "z_hi": 3678.300048828125,
+   "z_id": "15M|D|202612110630",
+   "z_lo": 3667.60009765625
+  }
+ },
  "outbox": [],
- "sent": {},
+ "sent": {
+  "SET|GOLD|15M|D|202612110630": "2026-12-11T08:53:08.841462+00:00"
+ },
  "skip_log": {
+  "US30|15M|S|202612110700|r": "2026-12-11T08:53:08.841462+00:00",
   "late|2026-12-10": "2026-12-10T16:20:13.126296+00:00"
  }
 }
