@@ -122,3 +122,6 @@
 - 2026-12-11 12:37 SAST | ALL | alert sent: INV|GOLD|15M|D|202612110630
 - 2026-12-11 14:06 SAST | GOLD | price 3760.00 | ATR15 8.14 | bias neutral (1H above EMA20, 24h -41, 4H below EMA20) | 15M zones: 1 untouched, 1 tapped, 9 broken | HTF live 5
 - 2026-12-11 14:06 SAST | US30 | price 49329.00 | ATR15 80.00 | bias neutral (1H above EMA20, 24h -1087, 4H below EMA20) | 15M zones: 0 untouched, 1 tapped, 10 broken | HTF live 5
+- 2026-12-11 15:55 SAST | GOLD | price 3744.60 | ATR15 8.48 | bias neutral (1H above EMA20, 24h -60, 4H below EMA20) | 15M zones: 1 untouched, 1 tapped, 8 broken | HTF live 5
+- 2026-12-11 15:55 SAST | US30 | price 49115.00 | ATR15 68.64 | bias bearish (1H below EMA20, 24h -1268, 4H below EMA20, at 4H demand) | 15M zones: 0 untouched, 1 tapped, 9 broken | HTF live 6
+- 2026-12-11 15:55 SAST | ALL | check-in midday sent
