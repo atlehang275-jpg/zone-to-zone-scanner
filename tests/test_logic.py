@@ -35,10 +35,11 @@ class LotSizing(unittest.TestCase):
         lots, risk, mn = S.lot_size("GOLD", 30.0)                # 25/3000 = 0.008 -> min lot
         self.assertEqual(lots, 0.01); self.assertTrue(mn); self.assertGreater(risk, 25)
 
-    def test_us30(self):
-        self.assertEqual(S.lot_size("US30", 40.0)[0], 0.62)      # 25/40 = 0.625 -> 0.62 (rounded down)
-        self.assertEqual(S.lot_size("US30", 8.0)[0], 3.12)       # 25/8 = 3.125 -> 3.12
-        self.assertAlmostEqual(S.lot_size("US30", 100.0)[0], 0.25)
+    def test_silver(self):
+        self.assertEqual(S.lot_size("SILVER", 0.25)[0], 0.02)     # 25 / (0.25*5000) = 0.02
+        self.assertEqual(S.lot_size("SILVER", 0.16)[0], 0.03)     # 25/800 = 0.03125 -> 0.03 (rounded down)
+        lots, risk, mn = S.lot_size("SILVER", 0.60)               # 25/3000 = 0.0083 -> min lot
+        self.assertEqual(lots, 0.01); self.assertTrue(mn); self.assertGreater(risk, 25)
 
     def test_never_above_risk_unless_min_lot(self):
         for stop in (2.5, 4.4, 7.7, 12.3):
@@ -122,14 +123,24 @@ class BuildOrder(unittest.TestCase):
         o, code, _ = S.build_order("GOLD", zone(3780, 3784), ref, ctx(htf=[SUP(3830, 3840)]), EMPTY, EMPTY, T0)
         self.assertEqual(o["entry"], 3783.0); self.assertAlmostEqual(o["sl"], 3782 - 1.5)
 
-    def test_stop_floor_gold_and_us30(self):
+    def test_stop_floor_gold_and_silver(self):
         o, code, _ = S.build_order("GOLD", zone(3783.8, 3784.0), None, ctx(price=3786.0, a15=0.5, htf=[SUP(3830, 3840)]), EMPTY, EMPTY, T0)
         self.assertTrue(o["floor_applied"]); self.assertAlmostEqual(o["stop_dist"], S.MIN_STOP["GOLD"])
         self.assertAlmostEqual(o["sl"], 3784.0 - 1.0)
-        dem = {"tf": "4H", "type": "demand", "lo": 49000, "hi": 49100}
-        o, code, _ = S.build_order("US30", zone(50500, 50503, "supply"), None, ctx(price=50400, a15=10, htf=[dem]), EMPTY, EMPTY, T0)
-        self.assertTrue(o["floor_applied"]); self.assertAlmostEqual(o["stop_dist"], S.MIN_STOP["US30"])
-        self.assertAlmostEqual(o["sl"], 50500 + 8.0)
+        dem = {"tf": "4H", "type": "demand", "lo": 42.5, "hi": 42.6}
+        o, code, why = S.build_order("SILVER", zone(43.500, 43.505, "supply"), None, ctx(price=43.40, a15=0.05, htf=[dem]), EMPTY, EMPTY, T0)
+        self.assertIsNone(code, why)
+        self.assertTrue(o["floor_applied"]); self.assertAlmostEqual(o["stop_dist"], S.MIN_STOP["SILVER"])
+        self.assertAlmostEqual(o["sl"], 43.500 + 0.03)
+
+    def test_silver_entry_stop_and_lots(self):
+        sup = {"tf": "1H", "type": "supply", "lo": 44.2, "hi": 44.3}
+        o, code, why = S.build_order("SILVER", zone(43.40, 43.50), None, ctx(price=43.70, a15=0.2, htf=[sup]), EMPTY, EMPTY, T0)
+        self.assertIsNone(code, why)
+        self.assertEqual(o["entry"], 43.50)
+        self.assertAlmostEqual(o["sl"], 43.40 - 0.15 * 0.2)
+        self.assertAlmostEqual(o["stop_dist"], 0.13)
+        self.assertEqual(o["lots"], 0.03)                                 # 25 / (0.13 * 5000) = 0.038 -> 0.03
 
     def test_rr_filter_skips_when_structure_too_close(self):
         o, code, why = S.build_order("GOLD", zone(3780, 3784), None, ctx(htf=[SUP(3800, 3810)]), EMPTY, EMPTY, T0)  # 16/5.5 = 2.9R
@@ -238,10 +249,10 @@ class DailyCap(unittest.TestCase):
 
     def test_cap_is_combined_across_pairs(self):
         st = self.fresh_state()
-        for o in (self.mk(1, "GOLD"), self.mk(2, "US30", entry=50500.0, sl=50450.0, tp1=50800.0, z_lo=50480.0, z_hi=50500.0),
-                  self.mk(3, "US30", entry=50500.0, sl=50450.0, tp1=50800.0, z_lo=50480.0, z_hi=50500.0)):
+        sv = dict(entry=43.50, sl=43.35, tp1=44.40, z_lo=43.40, z_hi=43.50)
+        for o in (self.mk(1, "GOLD"), self.mk(2, "SILVER", **sv), self.mk(3, "SILVER", **sv)):
             st["orders"][o["id"]] = o
-        snaps = {"GOLD": {"m5": m5([(3790, 3792, 3783, 3790)])}, "US30": {"m5": m5([(50520, 50525, 50498, 50510)])}}
+        snaps = {"GOLD": {"m5": m5([(3790, 3792, 3783, 3790)])}, "SILVER": {"m5": m5([(43.70, 43.72, 43.49, 43.60)])}}
         msgs = S.process(st, snaps, [], T0 + timedelta(hours=1), False)
         self.assertEqual([m["kind"] for m in msgs].count("TRIGGERED"), 2)
         self.assertEqual([m["kind"] for m in msgs].count("TAPCAP"), 1)
@@ -308,6 +319,21 @@ class MessageText(unittest.TestCase):
         for needle in ("SET LIMIT", "BUY LIMIT", "Entry (limit) 3784.00", "SL 3778.00", "stop $6.00", "TP1 3820.00", "6.0R",
                        "TP2 3844.00", "10.0R", "Lot for $25 risk: 0.04", "counter-bias, lower confidence", "Offset: GC=F is +22.0"):
             self.assertIn(needle, t)
+
+    def test_silver_formatting(self):
+        S.spot_offset = lambda sym: (-0.043, "test")
+        o = order(id="SILVER|x", sym="SILVER", z_lo=43.401, z_hi=43.507, entry=43.507, sl=43.371, stop_dist=0.136,
+                  tp1=44.301, tp2=44.867, lots=0.03, risk_usd=20.4, price_at_set=43.682)
+        t = S.build_message("SET", o)
+        for needle in ("SILVER BUY LIMIT", "Entry (limit) 43.507", "SL 43.371", "stop $0.136", "TP1 44.301", "TP2 44.867",
+                       "15M zone 43.401-43.507", "0.175 above entry", "Offset: SI=F is -0.043 vs spot", "entry 43.550",
+                       "$5,000/pt/lot"):
+            self.assertIn(needle, t)
+        self.assertNotIn("US30", t)
+
+    def test_symbols_are_gold_and_silver(self):
+        self.assertEqual(S.SYMBOLS, {"GOLD": "GC=F", "SILVER": "SI=F"})
+        self.assertNotIn("US30", S.MIN_STOP)
 
     def test_floor_note_present(self):
         S.spot_offset = lambda sym: (None, "n/a")

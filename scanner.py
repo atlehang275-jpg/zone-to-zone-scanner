@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zone-to-zone limit-order alert scanner for GOLD (GC=F) and US30 (YM=F). ALERTS ONLY - never trades, no broker keys.
+"""Zone-to-zone limit-order alert scanner for GOLD (GC=F) and SILVER (SI=F). ALERTS ONLY - never trades, no broker keys.
 
 Zones are found on 15M and refined on 5M. Every qualifying zone becomes a pending LIMIT order at the zone's near edge
 (SET LIMIT -> TRIGGERED / INVALIDATED / EXPIRED). 1H/4H are used for bias, confluence and structural targets only.
@@ -11,13 +11,13 @@ import pandas as pd
 import yfinance as yf
 
 # ---------------- tunables (see README) ----------------
-SYMBOLS = {"GOLD": "GC=F", "US30": "YM=F"}
+SYMBOLS = {"GOLD": "GC=F", "SILVER": "SI=F"}
 IMPULSE_ATR = 1.5        # impulse candle body must exceed this x ATR(14) of the zone's own timeframe
 BASE_BODY_ATR = 0.6      # base candle body must be <= this x ATR
 BASE_MAX = 3             # max base candles before the impulse
 ZONE_MAX_ATR = 1.5       # skip zones wider than this x ATR
 STOP_BUFFER_ATR = 0.15   # stop buffer beyond the far edge, x ATR(15M). Allowed range 0.10-0.20
-MIN_STOP = {"GOLD": 1.0, "US30": 8.0}   # sanity floor on stop distance ($ on gold, points on US30): spread + slippage
+MIN_STOP = {"GOLD": 1.0, "SILVER": 0.03}   # sanity floor on stop distance ($ on gold and silver): spread + slippage
 MAX_RISK_ATR = 3.0       # stops wider than this x ATR(15M) are skipped
 MIN_R_TP1 = 5.0          # TP1 must be at least this many R away AND at a structural level
 MIN_R_TP1_COUNTER = 8.0  # counter-bias setups need this many R to TP1
@@ -35,15 +35,24 @@ PIVOT_1H_DAYS, PIVOT_15M_DAYS = 10, 3
 RISK_USD = 25.0          # risk per trade for lot sizing
 MIN_LOT = 0.01
 GOLD_USD_PER_POINT_PER_LOT = 100.0   # gold: 1.00 price move x 1 lot = $100
-US30_USD_PER_POINT_PER_LOT = 1.0     # assumption: $1 per index point per 1.0 lot
-MAX_TRIGGERS_PER_DAY = 2             # combined across GOLD + US30, SAST day
+SILVER_USD_PER_POINT_PER_LOT = 5000.0  # silver: 1.00 price move x 1 lot (5,000 oz) = $5,000 (check your broker)
+MAX_TRIGGERS_PER_DAY = 2             # combined across GOLD + SILVER, SAST day
 DAILY_LOSS_LIMIT_USD, TOTAL_LOSS_LIMIT_USD = 150, 500   # his challenge limits (info only; 2 x $25 max/day is well inside)
+USD_PER_POINT_PER_LOT = {}   # filled below from the per-instrument constants
 GOLD_OFFSET_TYPICAL = 22.0           # fallback: GC=F is typically ~$20-25 above spot XAUUSD
 OUTBOX_MAX_AGE_MIN = 180             # an alert that could not be delivered is dropped after this long
 SESSION = (9, 19)        # SAST hours, Mon-Fri
 CATCHUP_MIN_MIN = 30     # always check at least the last 30 min of 5M bars
 CATCHUP_MAX_MIN = 180    # never look back more than 3 h
 LOG_MAX_LINES = 1500
+# per-instrument display: price decimals in alerts, decimals in logs, lot-size unit label, spot instrument name
+PRICE_DECIMALS = {"GOLD": 2, "SILVER": 3}
+LOG_DECIMALS = {"GOLD": 2, "SILVER": 3}
+CHECKIN_PRICE_DECIMALS = {"GOLD": 1, "SILVER": 2}
+CHECKIN_ZONE_DECIMALS = {"GOLD": 0, "SILVER": 2}
+LOT_UNIT = {"GOLD": "$100/pt/lot", "SILVER": "$5,000/pt/lot (5,000 oz) assumed"}
+OFFSET_NOTE = {"GOLD": " (GC=F is usually $20-25 above XAUUSD).", "SILVER": "."}
+USD_PER_POINT_PER_LOT.update({"GOLD": GOLD_USD_PER_POINT_PER_LOT, "SILVER": SILVER_USD_PER_POINT_PER_LOT})
 
 SAST = timezone(timedelta(hours=2))
 UTC = timezone.utc
@@ -294,8 +303,8 @@ def select_targets(direction, entry, stop_dist, levels, min_r):
 
 
 def lot_size(sym, stop_dist):
-    """Lots for RISK_USD: gold = risk / (stop $ x 100), US30 = risk / (stop pts x $1). Floored to 0.01, minimum 0.01."""
-    per = GOLD_USD_PER_POINT_PER_LOT if sym == "GOLD" else US30_USD_PER_POINT_PER_LOT
+    """Lots for RISK_USD: gold = risk / (stop $ x 100), silver = risk / (stop $ x 5,000). Floored to 0.01, minimum 0.01."""
+    per = USD_PER_POINT_PER_LOT.get(sym, GOLD_USD_PER_POINT_PER_LOT)
     lots = math.floor(RISK_USD / (stop_dist * per) * 100 + 1e-9) / 100
     min_applied = lots < MIN_LOT
     lots = max(lots, MIN_LOT)
@@ -345,7 +354,7 @@ def build_order(sym, z, ref5, ctx, h1, m15, now):
          "tp1": t["tp1"], "tp1_src": t["tp1_src"], "r1": t["r1"], "tp2": t["tp2"], "tp2_src": t["tp2_src"], "r2": t["r2"],
          "lots": lots, "risk_usd": risk, "lot_min_applied": min_applied,
          "bias": bias["label"], "bias_why": bias["why"], "counter": counter,
-         "confluence": (f"{conf[0]['tf']} {conf[0]['type']} {conf[0]['lo']:.0f}-{conf[0]['hi']:.0f}" if conf else None),
+         "confluence": (f"{conf[0]['tf']} {conf[0]['type']} {conf[0]['lo']:.{CHECKIN_ZONE_DECIMALS.get(sym, 0)}f}-{conf[0]['hi']:.{CHECKIN_ZONE_DECIMALS.get(sym, 0)}f}" if conf else None),
          "price_at_set": price, "created": now.isoformat(), "expires_at": exp.astimezone(UTC).isoformat(),
          "checked": None, "status": "pending", "info_only": False}
     return o, None, None
@@ -507,7 +516,8 @@ def scan(name, ticker, state):
         snap["stale"] = True
         return cands, True, snap
     z15 = ctx["z15_live"]
-    decide(name, f"price {price:.2f} | ATR15 {a15:.2f} | bias {bias['label']} ({bias['why']}) | 15M zones: "
+    ld = LOG_DECIMALS.get(name, 2)
+    decide(name, f"price {price:.{ld}f} | ATR15 {a15:.{ld}f} | bias {bias['label']} ({bias['why']}) | 15M zones: "
                  f"{sum(1 for z in z15 if z['untouched'])} untouched, {sum(1 for z in z15 if not z['untouched'])} tapped, "
                  f"{len(ctx['z15']) - len(z15)} broken | HTF live {len(ctx['htf_live'])}")
     for z in z15:
@@ -518,7 +528,7 @@ def scan(name, ticker, state):
         if age_h > ZONE_MAX_AGE_FOR_ORDER_H:
             continue
         o, code, why = build_order(name, z, refine_5m(z, ctx["z5"], a15), ctx, h1, m15, NOW)
-        zl = f"15M {z['type']} {z['lo']:.2f}-{z['hi']:.2f}"
+        zl = f"15M {z['type']} {z['lo']:.{ld}f}-{z['hi']:.{ld}f}"
         if o is None:
             log_once(state, f"{oid}|{code}", name, f"SKIP {zl}: {why}")
             continue
@@ -602,7 +612,7 @@ def _get_json(url, timeout=10):
 
 def spot_offset(sym):
     """(offset futures-minus-spot, label) or (None, reason). GOLD: GC=F daily close minus a free daily XAU/USD snapshot
-    (currency-api, no key; approximate, updates once a day). US30: YM=F minus ^DJI cash index, only while both are live."""
+    (currency-api, no key; approximate, updates once a day). SILVER: SI=F minus the free daily XAG/USD snapshot, same way."""
     if sym in _offset_cache:
         return _offset_cache[sym]
     res = (None, "not available")
@@ -617,12 +627,14 @@ def spot_offset(sym):
             else:
                 res = (GOLD_OFFSET_TYPICAL, "typical value, live spot not available")
         else:
-            a = yf.Ticker("YM=F").history(period="1d", interval="1m")
-            b = yf.Ticker("^DJI").history(period="1d", interval="1m")
-            if len(a) and len(b) and abs((a.index[-1] - b.index[-1]).total_seconds()) <= 600:
-                res = (float(a.Close.iloc[-1] - b.Close.iloc[-1]), "YM=F minus ^DJI cash index, live")
+            j = _get_json("https://latest.currency-api.pages.dev/v1/currencies/xag.json")
+            spot, d = float(j["xag"]["usd"]), j["date"]
+            fut = yf.Ticker("SI=F").history(period="7d", interval="1d")
+            row = fut[[str(i.date()) == d for i in fut.index]]
+            if len(row) and abs(float(row.Close.iloc[-1]) - spot) <= 0.05 * spot:
+                res = (float(row.Close.iloc[-1]) - spot, f"approx, from daily spot snapshot {d}")
             else:
-                res = (None, "no live cash-index quote now - compare with your chart")
+                res = (None, "no reliable spot snapshot now - compare with your chart")
     except Exception:
         pass
     _offset_cache[sym] = res
@@ -631,11 +643,11 @@ def spot_offset(sym):
 
 # ---------------- alert text ----------------
 def _fmtp(sym, v):
-    return f"{v:.2f}" if sym == "GOLD" else f"{v:.1f}"
+    return f"{v:.{PRICE_DECIMALS.get(sym, 2)}f}"
 
 
 def _stop_txt(o):
-    return f"${o['stop_dist']:.2f}" if o["sym"] == "GOLD" else f"{o['stop_dist']:.1f} pts"
+    return f"${o['stop_dist']:.{PRICE_DECIMALS.get(o['sym'], 2)}f}"
 
 
 def _head(o):
@@ -658,23 +670,23 @@ def build_message(kind, o, state=None, extra=None):
             L.append(f"TP2 {n(o['tp2'])}  = {o['r2']:.1f}R  ({o['tp2_src']})")
         else:
             L.append("TP2 n/a (TP1 is already 10R+)")
-        unit = "$100/pt/lot" if o["sym"] == "GOLD" else "$1/pt/lot assumed"
+        unit = LOT_UNIT.get(o["sym"], "$100/pt/lot")
         L.append(f"Lot for ${RISK_USD:g} risk: {o['lots']:.2f} (about ${o['risk_usd']:.1f} risk, {unit})"
                  + (" - minimum lot, risk is above $25" if o["lot_min_applied"] else ""))
         L.append(f"15M zone {n(o['z_lo'])}-{n(o['z_hi'])}" + (f" | 5M refined {n(o['ref_lo'])}-{n(o['ref_hi'])}" if o["ref_lo"] is not None else " | no 5M base inside"))
         L.append(f"Bias (1H/4H): {o['bias']} - {o['bias_why']}")
         L.append("HTF confluence: " + (o["confluence"] if o["confluence"] else "none"))
-        L.append(f"Price now {n(o['price_at_set'])}, {abs(o['price_at_set'] - o['entry']):.{2 if o['sym'] == 'GOLD' else 1}f} {'above' if o['dir'] == 'long' else 'below'} entry")
+        L.append(f"Price now {n(o['price_at_set'])}, {abs(o['price_at_set'] - o['entry']):.{PRICE_DECIMALS.get(o['sym'], 2)}f} {'above' if o['dir'] == 'long' else 'below'} entry")
         L.append(f"Valid until {datetime.fromisoformat(o['expires_at']).astimezone(SAST):%H:%M} SAST (cancel after that)")
         off, lab = spot_offset(o["sym"]) if not o.get("sample") else (o.get("sample_offset"), "sample")
-        fut = "GC=F" if o["sym"] == "GOLD" else "YM=F"
+        fut = SYMBOLS.get(o["sym"], o["sym"])
         if off is not None:
             sh = lambda v: n(v - off)
-            L.append(f"Offset: {fut} is {off:+.1f} vs spot ({lab}). Shifted for your CFD chart: entry {sh(o['entry'])} | SL {sh(o['sl'])} | TP1 {sh(o['tp1'])}"
+            L.append(f"Offset: {fut} is {off:+.{1 if o["sym"] == "GOLD" else PRICE_DECIMALS.get(o["sym"], 2)}f} vs spot ({lab}). Shifted for your CFD chart: entry {sh(o['entry'])} | SL {sh(o['sl'])} | TP1 {sh(o['tp1'])}"
                      + (f" | TP2 {sh(o['tp2'])}" if o["tp2"] is not None else ""))
         else:
             L.append(f"Offset: {fut} futures price differs from your CFD chart ({lab}). Shift all levels by the current gap"
-                     + (" (GC=F is usually $20-25 above XAUUSD)." if o["sym"] == "GOLD" else "."))
+                     + OFFSET_NOTE.get(o["sym"], "."))
         L.append(DISCLAIMER)
         return "\n".join(L)
     if kind == "TRIGGERED":
@@ -792,10 +804,10 @@ def _dist(z, price):
     return price - z["hi"] if price > z["hi"] else z["lo"] - price
 
 
-def _fz(z, price, tag=""):
+def _fz(z, price, tag="", zd=0):
     d = _dist(z, price)
-    where = "price inside" if d == 0 else (f"{d:.0f} below" if price > z["hi"] else f"{d:.0f} above")
-    return f"{z['tf']} {z['lo']:.0f}-{z['hi']:.0f} ({where}{tag})"
+    where = "price inside" if d == 0 else (f"{d:.{zd}f} below" if price > z["hi"] else f"{d:.{zd}f} above")
+    return f"{z['tf']} {z['lo']:.{zd}f}-{z['hi']:.{zd}f} ({where}{tag})"
 
 
 def _nearest(zs, ztype, price, fresh_only):
@@ -809,22 +821,23 @@ def block(name, sn, entries=True, live=True):
     if not sn:
         return f"{name}: data unavailable"
     price = sn["price"]
-    d = 0 if name == "US30" else 1
+    d = CHECKIN_PRICE_DECIMALS.get(name, 1)
+    zd = CHECKIN_ZONE_DECIMALS.get(name, 0)
     head = f"{name} {price:.{d}f}" + (f" (last price, {sn['last']})" if sn.get("stale") else "")
     b = sn.get("bias") or {}
     out = [head, f"Bias (1H/4H): {b.get('label', 'neutral')} - {b.get('why', '')}"]
     htf = sn.get("htf") or []
     for ztype, lab in (("demand", "HTF demand"), ("supply", "HTF supply")):
         fz, tz = _nearest(htf, ztype, price, True), _nearest(htf, ztype, price, False)
-        txt = _fz(fz, price) if fz else "none fresh"
+        txt = _fz(fz, price, zd=zd) if fz else "none fresh"
         if tz and not tz.get("fresh") and (fz is None or _dist(tz, price) < _dist(fz, price)):
-            txt += f"; nearer tested: {_fz(tz, price, ', tested')}"
+            txt += f"; nearer tested: {_fz(tz, price, ', tested', zd=zd)}"
         out.append(f"  {lab}: {txt}")
     if entries:
         z15 = sn.get("z15") or []
         for ztype, lab in (("demand", "15M demand"), ("supply", "15M supply")):
             z = _nearest(z15, ztype, price, True)
-            out.append(f"  Entry {lab}: " + (f"{z['lo']:.0f}-{z['hi']:.0f} ({_dist(z, price):.0f} away)" if z else "none fresh"))
+            out.append(f"  Entry {lab}: " + (f"{z['lo']:.{zd}f}-{z['hi']:.{zd}f} ({_dist(z, price):.{zd}f} away)" if z else "none fresh"))
     if live:
         for w in (sn.get("setups") or [])[:2]:
             out.append(f"  Live: {w}")
@@ -970,7 +983,7 @@ def main():
             decide("ALL", f"check-in {kind} Telegram send failed - backup run will retry")
 
     if any_ok and not state["online_sent"]:
-        if telegram("Zone-to-zone scanner online (GOLD + US30, limit-order alerts only, 09:00-19:00 SAST Mon-Fri)."):
+        if telegram("Zone-to-zone scanner online (GOLD + SILVER, limit-order alerts only, 09:00-19:00 SAST Mon-Fri)."):
             state["online_sent"] = True
     if do_scan:
         state["last_run"] = NOW.isoformat()
